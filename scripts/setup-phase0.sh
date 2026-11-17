@@ -209,6 +209,7 @@ run_wizard() {
 #   bash scripts/setup-phase0.sh azure         # re-run one stage
 #   bash scripts/setup-phase0.sh groq gemini   # several stages
 #   bash scripts/setup-phase0.sh --list        # stage names
+#   WIZARD_BROWSER=brave bash scripts/setup-phase0.sh   # links in Brave incognito
 #
 # Secrets are typed hidden, verified with one light request each, then
 # upserted into .env (no duplicate lines). Tokens never reach the command line:
@@ -226,6 +227,33 @@ RESP=""; HTTP_CODE="000"; CURL_RC=0
 # would make open_url warn falsely; this shim keeps the library untouched.
 if command -v explorer.exe >/dev/null 2>&1; then explorer.exe() { command explorer.exe "$@"; return 0; }; fi
 
+# _find_browser chrome|brave prints the browser executable, if installed.
+_find_browser() {
+  local c la=""
+  [[ -n "${LOCALAPPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1 && la=$(cygpath -u "$LOCALAPPDATA")
+  local -a cands=()
+  case "$1" in
+    chrome) cands=("/c/Program Files/Google/Chrome/Application/chrome.exe"
+                   "/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"
+                   "$la/Google/Chrome/Application/chrome.exe"
+                   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                   google-chrome google-chrome-stable) ;;
+    brave)  cands=("/c/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"
+                   "/c/Program Files (x86)/BraveSoftware/Brave-Browser/Application/brave.exe"
+                   "$la/BraveSoftware/Brave-Browser/Application/brave.exe"
+                   "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+                   brave-browser brave) ;;
+  esac
+  for c in "${cands[@]}"; do
+    if [[ "$c" == */* ]]; then
+      [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+    elif command -v "$c" >/dev/null 2>&1; then
+      command -v "$c"; return 0
+    fi
+  done
+  return 1
+}
+
 usage() {
   cat <<EOF
 Usage: bash $SCRIPT_NAME [stage ...]
@@ -242,6 +270,10 @@ Stages (all of them, in order, when none is given):
             YT_EXPECTED_CHANNEL_ID
   yt-test   oauth_token.test.json,            same checks + must differ from production
             YT_TEST_EXPECTED_CHANNEL_ID
+
+Environment:
+  WIZARD_BROWSER=chrome|brave   open every link in that browser's incognito window
+                                (unset: the system default browser)
 EOF
 }
 
@@ -878,6 +910,22 @@ else
     SELECTED+=("$arg")
   done
 fi
+
+# WIZARD_BROWSER replaces the library's open_url so links open in an incognito
+# window (Chrome and Brave share the --incognito flag). Unset keeps the default.
+BROWSER_EXE=""
+case "${WIZARD_BROWSER:-}" in
+  "") ;;
+  chrome|brave)
+    BROWSER_EXE=$(_find_browser "$WIZARD_BROWSER") \
+      || { fail "WIZARD_BROWSER=$WIZARD_BROWSER, but that browser was not found." "Install it, or run without WIZARD_BROWSER to use the default browser." || true; exit 2; }
+    open_url() {
+      printf '  %s↗ opening in %s incognito%s %s\n' "$GREEN" "$WIZARD_BROWSER" "$RESET" "$1"
+      "$BROWSER_EXE" --incognito "$1" >/dev/null 2>&1 & disown
+    }
+    ;;
+  *) usage; printf '\n'; fail "Unknown WIZARD_BROWSER: $WIZARD_BROWSER (use chrome or brave)." || true; exit 2 ;;
+esac
 
 WORK=$(mktemp -d); chmod 700 "$WORK"
 trap _cleanup EXIT
