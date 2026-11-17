@@ -322,6 +322,12 @@ stage_done() { printf '\n'; pause "Stage done. Press Enter to continue..."; }
 cfg() { local v; v=$(_existing "$1" || true); v="${v%$'\r'}"; printf '%s' "${v:-$2}"; }
 # clean VALUE strips whitespace and surrounding quotes from a pasted value.
 clean() { local v="${1//[[:space:]]/}"; v="${v#[\"\']}"; v="${v%[\"\']}"; printf '%s' "$v"; }
+# trim VALUE strips surrounding whitespace and quotes but keeps inner spaces (paths).
+trim() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  v="${v#[\"\']}"; v="${v%[\"\']}"; printf '%s' "$v"
+}
 
 # js CODE [ARG...] runs Node with MSYS path conversion off (Git Bash on Windows).
 js() { MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 node -e "$@"; }
@@ -696,7 +702,8 @@ _oauth_client_attempt() {
   [[ -f "$dest" ]] && note "Already saved: $dest"
   [[ -n "$guess" ]] && note "Newest download found: $guess"
   read -e -r -p "  Path to the downloaded client JSON [${guess:-$dest}]: " src || return 1
-  src=$(clean "$src"); src="${src:-${guess:-$dest}}"
+  src=$(trim "$src"); src="${src:-${guess:-$dest}}"
+  [[ "$src" == "~/"* ]] && src="$HOME/${src#\~/}"
   if [[ "$src" =~ ^[A-Za-z]:[\\/] ]] && command -v cygpath >/dev/null 2>&1; then src=$(cygpath -u "$src"); fi
   [[ -f "$src" ]] || { fail "File not found: $src" "Download the JSON from Clients → your Desktop client → Download JSON."; return 1; }
   kind=$(jget 'd.installed ? "installed" : (d.web ? "web" : "")' < "$src") \
