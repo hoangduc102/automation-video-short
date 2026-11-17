@@ -1,0 +1,105 @@
+import { join } from 'node:path';
+import { ConfigError, loadPipelineConfig, readDataDir, readRunLockPort, type PipelineConfig } from '../config/config.ts';
+import type { Env } from '../config/env-reader.ts';
+import { openDatabase } from '../db/database.ts';
+import { createLogger, describeError, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
+import type { Clock } from '../ports/clock.ts';
+import type { RandomSource } from '../ports/random.ts';
+import type { SystemProbe } from '../ports/system-probe.ts';
+import type { TelegramClient } from '../ports/telegram.ts';
+import { escapeHtml } from '../telegram/html.ts';
+import { ExitCode } from './exit-codes.ts';
+import { acquireRunLock } from './run-lock.ts';
+
+/** External systems `run-once` talks to; later tickets add LLM, TTS, Renderer and Encoder. */
+export interface PipelinePorts {
+  telegram: TelegramClient;
+  clock: Clock;
+  random: RandomSource;
+  systemProbe: SystemProbe;
+}
+
+export interface PipelineDeps {
+  env: Env;
+  ports: PipelinePorts;
+  logSink: LogSink;
+}
+
+export interface RunOutcome {
+  exitCode: ExitCode;
+}
+
+/**
+ * One `pipeline` run, in the order of the spec: Run Lock → migrations → configuration →
+ * (recovery, sweeps and one unit of work arrive in later tickets) → run report → exit.
+ */
+export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
+  const { env, ports } = deps;
+  const log = createLogger({ sink: deps.logSink, clock: ports.clock, secrets: secretsFromEnv(env) });
+  const startedAt = ports.clock.now();
+
+  let lockPort: number;
+  try {
+    lockPort = readRunLockPort(env);
+  } catch (error) {
+    return failStartup(log, error);
+  }
+  let lock: Awaited<ReturnType<typeof acquireRunLock>>;
+  try {
+    lock = await acquireRunLock(lockPort);
+  } catch (error) {
+    // Not EADDRINUSE: e.g. EACCES on a port Windows reserves. Logged, never silent.
+    log.error(`could not bind the Run Lock on 127.0.0.1:${lockPort}; choose another RUN_LOCK_PORT`, error);
+    return { exitCode: ExitCode.FAILURE };
+  }
+  if (lock === null) {
+    log.warn(`Run Lock on 127.0.0.1:${lockPort} is held by another run-once; exiting`);
+    return { exitCode: ExitCode.RUN_LOCK_HELD };
+  }
+  log.info('Run Lock acquired');
+
+  let config: PipelineConfig | undefined;
+  try {
+    const db = openDatabase(join(readDataDir(env), 'system.db'));
+    try {
+      try {
+        config = loadPipelineConfig(env, ports.systemProbe);
+      } catch (error) {
+        return failStartup(log, error);
+      }
+      const seconds = (ports.clock.now().getTime() - startedAt.getTime()) / 1000;
+      await ports.telegram.sendMessage({
+        chatId: config.telegram.chatId,
+        text: `<b>run-once</b> · không có việc\nThời gian chạy: ${seconds.toFixed(1)}s`,
+      });
+      log.info('run-once finished: no work');
+      return { exitCode: ExitCode.OK };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    log.error('run-once failed', error);
+    if (config !== undefined) await reportFailure(ports.telegram, config.telegram.chatId, log, error);
+    return { exitCode: ExitCode.FAILURE };
+  } finally {
+    await lock.release();
+  }
+}
+
+function failStartup(log: Logger, error: unknown): RunOutcome {
+  if (!(error instanceof ConfigError)) throw error;
+  log.error(error.message);
+  return { exitCode: ExitCode.CONFIG_INVALID };
+}
+
+/** Best effort: the failure is already logged, and Telegram may be what failed. */
+async function reportFailure(telegram: TelegramClient, chatId: string, log: Logger, error: unknown): Promise<void> {
+  try {
+    await telegram.sendMessage({
+      chatId,
+      text: `<b>run-once</b> · lỗi\n<pre>${escapeHtml(log.redact(describeError(error)).slice(0, 3500))}</pre>`,
+    });
+  } catch (reportError) {
+    log.error('could not send the failure report', reportError);
+  }
+}
