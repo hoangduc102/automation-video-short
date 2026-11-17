@@ -1,0 +1,32 @@
+# Secrets: never commit (AGENTS.md)
+.env
+.env.*
+!.env.example
+
+# Runtime data: system.db, pending/, cache/, logs/, secrets/ (ADR-0008)
+data/
+
+# SQLite side files outside data/
+*.db
+*.db-wal
+*.db-shm
+
+# Node / build output
+node_modules/
+dist/
+build/
+out/
+coverage/
+.remotion/
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
