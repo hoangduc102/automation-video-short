@@ -1,0 +1,30 @@
+# 0008. Cross-Platform Run Lock via Loopback TCP Port, SQLite Data Placement, and Windows-to-Linux Portability
+(Khóa chạy đa nền tảng qua cổng TCP Loopback, vị trí dữ liệu SQLite và quy tắc di chuyển Windows sang Linux)
+
+Status: accepted
+
+## Context & Decision (Bối cảnh & Quyết định)
+
+Phase 1 (MVP local) runs directly on Node.js on Windows without Docker, while Phase 2 deploys inside Linux `arm64` containers on Oracle A1. Crash recovery of `TTS_RUNNING` and `RENDERING` (ADR-0001) is only safe if the starting `pipeline` process holds a lock proving the previous owner process is dead (Giai đoạn 1 chạy trực tiếp trên Node.js ở Windows chưa bọc Docker, còn Giai đoạn 2 chạy trong container Linux `arm64` trên Oracle A1; việc phục hồi `TTS_RUNNING` và `RENDERING` theo ADR-0001 chỉ an toàn khi tiến trình mới giữ được khóa chứng minh tiến trình cũ đã chết).
+
+1. **Cross-Platform Run Lock via Loopback Port (`acquireRunLock()`) (Khóa chạy bằng cổng TCP nội bộ cho mọi môi trường):**
+   - We reject lock files via `fs.open` (which leave stale files on hard crash), DB lease columns (which rely on time-based lock stealing, contradicting ADR-0001), and holding `BEGIN IMMEDIATE` across an entire run (which would block `approver` writes) (Bỏ phương án tệp khóa `fs.open` vì để lại khóa cũ khi chết, bỏ cột lease trong DB vì cướp khóa theo thời gian mâu thuẫn với ADR-0001, và không giữ `BEGIN IMMEDIATE` suốt lượt vì sẽ chặn `approver`).
+   - Instead, `pipeline` calls `acquireRunLock()` before doing any work (including startup crash recovery), which binds a TCP server to `127.0.0.1:RUN_LOCK_PORT` (a configurable high port) (Thay vào đó, `pipeline` gọi `acquireRunLock()` trước mọi việc kể cả phục hồi trạng thái, mở server lắng nghe trên `127.0.0.1:RUN_LOCK_PORT`). If binding fails with `EADDRINUSE`, another worker is active and the process exits immediately with a dedicated exit code; when a process dies (including `taskkill /F` or `kill -9`), the OS kernel reclaims the socket automatically (`EADDRINUSE` nghĩa là có worker khác đang chạy và tiến trình thoát ngay với mã riêng; khi tiến trình chết, hệ điều hành tự nhả cổng).
+   - **Container network boundary:** A loopback port lock does not protect across separate containers because each container has its own network namespace; therefore, on the VPS in Phase 2, host-level `flock -n ./data/pipeline.lock` is kept in the cron command as the outer guard across `docker compose run` invocations (Khóa cổng không bảo vệ giữa các container khác nhau vì mỗi container có không gian mạng riêng; do đó trên VPS vẫn giữ `flock -n ./data/pipeline.lock` ở cron trên máy chủ làm lớp bảo vệ ngoài cùng).
+
+2. **SQLite WAL and Data Directory Placement (Vị trí dữ liệu và SQLite WAL):**
+   - In Phase 1 on native Windows, `./data` lives on the local NTFS drive inside the project directory (gitignored) and uses WAL mode normally; the project directory must never be placed inside a cloud-synced folder (Ở Giai đoạn 1 trên Windows thuần, `./data` nằm trên ổ NTFS cục bộ trong thư mục dự án, dùng WAL bình thường; không đặt dự án trong thư mục đồng bộ đám mây).
+   - When running inside Docker, `system.db` and `pending/` must reside in a Docker named volume or native Linux filesystem—never bind-mounted from a Windows drive—as a preventive rule because SQLite WAL requires shared-memory semantics on the same kernel (Khi chạy trong Docker, `system.db` và `pending/` phải nằm trong named volume hoặc hệ file Linux gốc, không bind-mount từ ổ Windows như một quy tắc phòng ngừa vì WAL cần bộ nhớ chia sẻ trên cùng nhân hệ điều hành).
+   - Keep `PRAGMA busy_timeout = 5000` and handle transient `SQLITE_BUSY` errors with bounded retries (Giữ `busy_timeout = 5000` và xử lý `SQLITE_BUSY` bằng retry có giới hạn).
+
+3. **Configurable Binary Paths and Flags (Cấu hình hóa đường dẫn thực thi và cờ):**
+   - Add environment variables `CHROMIUM_EXECUTABLE_PATH` (empty on local Windows so Remotion uses its managed/local browser; `/usr/bin/chromium` in Dockerfile), `CHROMIUM_FLAGS` (`--no-sandbox --disable-gpu --disable-dev-shm-usage` set only in Docker), `FFMPEG_PATH`, and `FFPROBE_PATH` (Thêm các biến môi trường `CHROMIUM_EXECUTABLE_PATH`, `CHROMIUM_FLAGS`, `FFMPEG_PATH`, `FFPROBE_PATH`; chỉ đặt cờ Chromium của container trong Dockerfile). Startup checks fail fast with a clear error if FFmpeg/FFprobe or the browser is missing (Kiểm tra lúc khởi động báo lỗi rõ ràng nếu thiếu công cụ).
+
+4. **Windows-to-Linux Portability Rules and Early Arm64 Smoke Test (Quy tắc di chuyển Windows → Linux và Smoke Test Arm64 sớm):**
+   - Enforce `.gitattributes` with `* text=auto eol=lf` so `.sh` scripts and `Dockerfile` always keep LF line endings (Ép dòng kết thúc LF qua `.gitattributes`).
+   - `npm` scripts use only cross-platform Node scripts; bash scripts live exclusively under `deploy/` (`npm` scripts chỉ dùng lệnh Node đa nền tảng; script bash chỉ đặt trong `deploy/`).
+   - Construct all paths via Node's `path` module; never store absolute file paths in SQLite—derive paths from `DATA_DIR` and `video_id` (`pending/{video_id}/`, ADR-0004), or store only relative paths if `file_path` is kept (Dùng module `path`, không lưu đường dẫn tuyệt đối trong DB mà tính từ `DATA_DIR` và `video_id` hoặc chỉ lưu đường dẫn tương đối).
+   - Bundle all fonts (including emoji), icons, and audio inside the project; canonical visual component snapshots are generated and compared only inside the Linux container, never against Windows renders (Đóng gói toàn bộ font kể cả emoji, icon, âm thanh trong dự án; ảnh snapshot chuẩn chỉ tạo và so sánh trong container Linux).
+   - Local development uses a separate Telegram bot token from the VPS production bot (Môi trường dev dùng bot Telegram riêng biệt với VPS).
+   - Phase 0 (§13.0 item 5) includes an early `arm64` Docker build and smoke test (`run-once` with mock data rendering 1 scene, built directly on Oracle A1 if needed); render benchmarks are authoritative only on Oracle A1 (Bổ sung vào Giai đoạn 0 mục 5 việc build image `arm64` và chạy smoke test ngay khi có khung dự án; số đo benchmark chỉ có giá trị chính thức trên Oracle A1).
+
