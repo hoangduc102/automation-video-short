@@ -591,6 +591,8 @@ YT_TOKEN_FILE=./data/secrets/oauth_token.json
 YT_TEST_TOKEN_FILE=./data/secrets/oauth_token.test.json
 # Kênh đích của token đang nạp; lệch thì dừng upload (ADR-0013)
 YT_EXPECTED_CHANNEL_ID=
+# Kênh thử của YT_TEST_TOKEN_FILE; phải khác YT_EXPECTED_CHANNEL_ID (ADR-0013)
+YT_TEST_EXPECTED_CHANNEL_ID=
 # Đo ở điều kiện tiên quyết P3 (ADR-0005)
 UPLOAD_RECONCILE_WAIT_MIN=
 SYNTHETIC_MEDIA_FLAG=true
