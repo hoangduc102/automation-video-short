@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { SystemProbe } from '../ports/system-probe.ts';
 import { EnvReader, type Env } from './env-reader.ts';
 
@@ -88,9 +88,22 @@ export function readRunLockPort(env: Env): number {
   return valid(reader, port);
 }
 
-/** DATA_DIR resolved against the working directory; read before migrations run. */
+/**
+ * DATA_DIR resolved against the working directory (the CLI switches to the project root
+ * first); read before migrations run.
+ */
 export function readDataDir(env: Env): string {
   return dataDirFrom(new EnvReader(env));
+}
+
+/**
+ * The operator chat for an alert when the run fails before the full configuration is loaded
+ * (for example the database cannot be opened). Null when TELEGRAM_CHAT_ID itself is unusable.
+ */
+export function readAlertChatId(env: Env): string | null {
+  const reader = new EnvReader(env);
+  const chatId = reader.requiredId('TELEGRAM_CHAT_ID');
+  return reader.issues.length === 0 ? chatId : null;
 }
 
 function dataDirFrom(reader: EnvReader): string {
@@ -169,11 +182,13 @@ function readYouTube(reader: EnvReader): CommonConfig['youtube'] {
   if (expectedChannelId !== '' && expectedChannelId === testExpectedChannelId) {
     reader.addIssue('YT_EXPECTED_CHANNEL_ID and YT_TEST_EXPECTED_CHANNEL_ID must differ');
   }
+  // Secrets default to DATA_DIR/secrets (plan §3), so moving DATA_DIR moves them too.
+  const secretsDir = join(dataDirFrom(reader), 'secrets');
   return {
     apiKey: reader.raw('YT_API_KEY'),
-    oauthClientFile: reader.string('YT_OAUTH_CLIENT_FILE', './data/secrets/client_secret.json'),
-    tokenFile: reader.string('YT_TOKEN_FILE', './data/secrets/oauth_token.json'),
-    testTokenFile: reader.string('YT_TEST_TOKEN_FILE', './data/secrets/oauth_token.test.json'),
+    oauthClientFile: resolve(reader.string('YT_OAUTH_CLIENT_FILE', join(secretsDir, 'client_secret.json'))),
+    tokenFile: resolve(reader.string('YT_TOKEN_FILE', join(secretsDir, 'oauth_token.json'))),
+    testTokenFile: resolve(reader.string('YT_TEST_TOKEN_FILE', join(secretsDir, 'oauth_token.test.json'))),
     expectedChannelId,
     testExpectedChannelId,
     reconcileWaitMin: reader.optionalInt('UPLOAD_RECONCILE_WAIT_MIN', { min: 0 }),

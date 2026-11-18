@@ -1,7 +1,8 @@
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { ExitCode } from '../src/pipeline/exit-codes.ts';
+import { ExitCode } from '../src/process/exit-codes.ts';
 import { createScenario, TEST_SECRETS } from './harness.ts';
 
 describe('pipeline.runOnce on an empty database', () => {
@@ -134,6 +135,7 @@ describe('secret redaction', () => {
       `resuming ${UPLOAD_SESSION_URI}`,
       'Authorization: Bearer ya29.a0AfB_byC-accessTokenNotInEnv',
       '{"refresh_token": "1//0gRefreshTokenNotInEnvironment_abcdef"}',
+      'token refresh body: client_id=123.apps&client_secret=GOCSPX-clientSecretNotInEnv_0123&grant_type=refresh_token',
     ].join('\n'),
   );
   const LEAKED = [
@@ -142,6 +144,7 @@ describe('secret redaction', () => {
     'ADPycdvz9Xk3hQ_sessionSecret',
     'ya29.a0AfB_byC-accessTokenNotInEnv',
     '1//0gRefreshTokenNotInEnvironment_abcdef',
+    'GOCSPX-clientSecretNotInEnv_0123',
   ];
 
   it('keeps tokens, keys and Upload Session URIs out of the log when a run fails', async () => {
@@ -168,6 +171,58 @@ describe('secret redaction', () => {
     expect(report).toContain('lỗi');
     expect(report).toContain('api.telegram.org/bot[REDACTED]/sendMessage');
     for (const secret of LEAKED) expect(report).not.toContain(secret);
+  });
+
+  it('redacts a secret whose env value carries stray whitespace, as configuration trims it', async () => {
+    const scenario = await createScenario();
+    // A CRLF .env file or a trailing space: config uses the trimmed key, so errors echo it trimmed.
+    scenario.env.AZURE_SPEECH_KEY = `${TEST_SECRETS.AZURE_SPEECH_KEY}\r`;
+    scenario.telegram.failNextSend(new Error(`azure rejected key ${TEST_SECRETS.AZURE_SPEECH_KEY}`));
+
+    await scenario.runOnce();
+
+    const everything = [...scenario.logLines, ...scenario.telegram.messages.map((m) => m.text)].join('\n');
+    expect(everything).not.toContain(TEST_SECRETS.AZURE_SPEECH_KEY);
+  });
+});
+
+describe('failure reporting', () => {
+  it('logs the cause chain of a failure, not just the outer message', async () => {
+    const scenario = await createScenario();
+    scenario.telegram.failNextSend(
+      new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED 149.154.167.220:443') }),
+    );
+
+    await scenario.runOnce();
+
+    const log = scenario.logLines.join('\n');
+    expect(log).toContain('fetch failed');
+    expect(log).toContain('ECONNREFUSED');
+  });
+
+  it('alerts the operator when the database cannot be opened', async () => {
+    const scenario = await createScenario();
+    // A directory where the database file should be: SQLite cannot open it.
+    mkdirSync(join(scenario.dataDir, 'system.db'));
+
+    const outcome = await scenario.runOnce();
+
+    expect(outcome.exitCode).toBe(ExitCode.FAILURE);
+    expect(scenario.telegram.messages).toHaveLength(1);
+    expect(scenario.telegram.messages[0]!.text).toContain('lỗi');
+  });
+
+  it('refuses a database whose schema is newer than this build, and alerts the operator', async () => {
+    const scenario = await createScenario();
+    const newer = new Database(join(scenario.dataDir, 'system.db'));
+    newer.pragma('user_version = 99');
+    newer.close();
+
+    const outcome = await scenario.runOnce();
+
+    expect(outcome.exitCode).toBe(ExitCode.FAILURE);
+    expect(scenario.logLines.join('\n')).toMatch(/schema version 99 is newer than this build/);
+    expect(scenario.telegram.messages).toHaveLength(1);
   });
 });
 

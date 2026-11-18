@@ -1,14 +1,19 @@
-import { join } from 'node:path';
-import { ConfigError, loadPipelineConfig, readDataDir, readRunLockPort, type PipelineConfig } from '../config/config.ts';
+import {
+  loadPipelineConfig,
+  readAlertChatId,
+  readDataDir,
+  readRunLockPort,
+  type PipelineConfig,
+} from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
-import { openDatabase } from '../db/database.ts';
+import { databaseFile, openDatabase } from '../db/database.ts';
 import { createLogger, describeError, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { RandomSource } from '../ports/random.ts';
 import type { SystemProbe } from '../ports/system-probe.ts';
 import type { TelegramClient } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
-import { ExitCode } from './exit-codes.ts';
+import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import { acquireRunLock } from './run-lock.ts';
 
 /** External systems `run-once` talks to; later tickets add LLM, TTS, Renderer and Encoder. */
@@ -42,7 +47,7 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
   try {
     lockPort = readRunLockPort(env);
   } catch (error) {
-    return failStartup(log, error);
+    return { exitCode: exitOnConfigError(log, error) };
   }
   let lock: Awaited<ReturnType<typeof acquireRunLock>>;
   try {
@@ -60,12 +65,12 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
 
   let config: PipelineConfig | undefined;
   try {
-    const db = openDatabase(join(readDataDir(env), 'system.db'));
+    const db = openDatabase(databaseFile(readDataDir(env)));
     try {
       try {
         config = loadPipelineConfig(env, ports.systemProbe);
       } catch (error) {
-        return failStartup(log, error);
+        return { exitCode: exitOnConfigError(log, error) };
       }
       const seconds = (ports.clock.now().getTime() - startedAt.getTime()) / 1000;
       await ports.telegram.sendMessage({
@@ -79,17 +84,13 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
     }
   } catch (error) {
     log.error('run-once failed', error);
-    if (config !== undefined) await reportFailure(ports.telegram, config.telegram.chatId, log, error);
+    // Migrations run before the configuration is loaded, so fall back to the chat ID alone.
+    const chatId = config?.telegram.chatId ?? readAlertChatId(env);
+    if (chatId !== null) await reportFailure(ports.telegram, chatId, log, error);
     return { exitCode: ExitCode.FAILURE };
   } finally {
     await lock.release();
   }
-}
-
-function failStartup(log: Logger, error: unknown): RunOutcome {
-  if (!(error instanceof ConfigError)) throw error;
-  log.error(error.message);
-  return { exitCode: ExitCode.CONFIG_INVALID };
 }
 
 /** Best effort: the failure is already logged, and Telegram may be what failed. */

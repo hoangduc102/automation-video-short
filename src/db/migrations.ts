@@ -164,6 +164,13 @@ const MIGRATIONS: readonly string[] = [SCHEMA_V1];
  * twice. Safe to call on every start.
  */
 export function migrate(db: Database.Database): void {
+  const found = currentVersion(db);
+  if (found > MIGRATIONS.length) {
+    // A newer build migrated this file; running older code against it could corrupt it.
+    throw new Error(
+      `Database schema version ${found} is newer than this build (${MIGRATIONS.length}); update the code before running`,
+    );
+  }
   for (let version = currentVersion(db); version < MIGRATIONS.length; version = currentVersion(db)) {
     writeTransaction(db, () => {
       // Re-read inside the write lock: the other process may have migrated meanwhile.

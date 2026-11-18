@@ -1,9 +1,8 @@
-import { join } from 'node:path';
-import { ConfigError, loadApproverConfig } from '../config/config.ts';
+import { loadApproverConfig } from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
-import { openDatabase } from '../db/database.ts';
+import { databaseFile, openDatabase } from '../db/database.ts';
 import { createLogger, secretsFromEnv, type LogSink } from '../logging/logger.ts';
-import { ExitCode } from '../pipeline/exit-codes.ts';
+import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
 
 export interface ApproverDeps {
@@ -24,11 +23,9 @@ export async function runApprover(deps: ApproverDeps): Promise<ExitCode> {
   try {
     dataDir = loadApproverConfig(deps.env).dataDir;
   } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    log.error(error.message);
-    return ExitCode.CONFIG_INVALID;
+    return exitOnConfigError(log, error);
   }
-  const db = openDatabase(join(dataDir, 'system.db'));
+  const db = openDatabase(databaseFile(dataDir));
   try {
     log.info('approver started (idle until Telegram handling lands)');
     await new Promise<void>((resolve) => {
