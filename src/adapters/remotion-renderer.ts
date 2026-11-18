@@ -8,6 +8,11 @@ import { SKELETON_COMPOSITION_ID, type SkeletonProps } from '../../remotion/Skel
 
 const ENTRY_POINT = fileURLToPath(new URL('../../remotion/index.ts', import.meta.url));
 const FPS = 30;
+/**
+ * The operator confirmed on 2026-11-18 that this project qualifies for Remotion's Free
+ * License (an individual); see node_modules/remotion/LICENSE.md. Silences the license warning.
+ */
+const REMOTION_LICENSE = 'free-license';
 
 export interface RemotionRendererOptions {
   /** The browser resolved by configuration (CHROMIUM_EXECUTABLE_PATH or the managed one). */
@@ -55,6 +60,7 @@ export class RemotionRenderer implements Renderer {
         concurrency: 1,
         cancelSignal,
         logLevel: 'warn',
+        licenseKey: REMOTION_LICENSE,
       });
     } finally {
       clearTimeout(timer);
