@@ -73,6 +73,7 @@
 
 **Remaining (not fixed; awaiting operator decision)**
 
+- **Update 2026-11-18 (commit 34fd9e5):** all 9 issues below are fixed, with 8 new scenario tests (92/92 pass, real render passes). A video left `UPLOADING` is parked in `FAILED_UPLOAD` on approver start rather than resumed; resuming it needs the session check of ticket 16.
 - `/code-review` on 0e0fc3c..HEAD found 9 issues:
   1. A video left in `APPROVED` or `UPLOADING` after an approver crash is never resumed.
   2. `<`/`>` in the title or description will be rejected by the real YouTube API.
