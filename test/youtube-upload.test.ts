@@ -176,6 +176,31 @@ describe('upload: explicit metadata', () => {
     expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_UPLOAD' });
     expect(scenario.telegram.messages.at(-1)!.text).toMatch(/privacyStatus/);
   });
+
+  it('does not mark the video PUBLISHED when YouTube does not hold the synthetic-media disclosure sent (ADR-0006)', async () => {
+    const scenario = await createScenario();
+    const { publish } = await reachGate2(scenario);
+    scenario.youtube.alterReadBack = (video) => ({ ...video, containsSyntheticMedia: false });
+
+    await scenario.press(publish);
+
+    expect(videoRow(scenario)).toMatchObject({
+      state: 'FAILED_UPLOAD',
+      youtube_video_id: scenario.youtube.uploads[0]!.youtubeVideoId,
+    });
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/containsSyntheticMedia/);
+  });
+
+  it('does not mark the video PUBLISHED when the read-back omits the synthetic-media disclosure', async () => {
+    const scenario = await createScenario();
+    const { publish } = await reachGate2(scenario);
+    scenario.youtube.alterReadBack = ({ containsSyntheticMedia: _omitted, ...video }) => video;
+
+    await scenario.press(publish);
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_UPLOAD' });
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/containsSyntheticMedia/);
+  });
 });
 
 describe('upload: description (story 87)', () => {

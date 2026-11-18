@@ -48,7 +48,7 @@ export interface PublishDeps {
  * back, `youtube_video_id` recorded, Topic marked used, link sent.
  *
  * The channel guard runs before the session is opened (ADR-0013); the read-back confirms
- * `privacyStatus` and `publishAt`. One attempt: any failure parks the video in
+ * `privacyStatus`, `publishAt` and `containsSyntheticMedia`. One attempt: any failure parks the video in
  * `FAILED_UPLOAD`. Resume, Channel Reconciliation and error classes arrive with ticket 16.
  */
 export async function publishVideo(deps: PublishDeps, videoId: string): Promise<void> {
@@ -101,6 +101,12 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
     if (readBack === null) throw new Error(`uploaded video ${status.youtubeVideoId} cannot be read back`);
     if (readBack.privacyStatus !== metadata.privacyStatus) {
       throw new Error(`YouTube holds privacyStatus ${readBack.privacyStatus}, not ${metadata.privacyStatus}`);
+    }
+    // A missing value counts as a mismatch: the disclosure must be confirmed, not assumed (ADR-0006).
+    if (readBack.containsSyntheticMedia !== metadata.containsSyntheticMedia) {
+      throw new Error(
+        `YouTube holds containsSyntheticMedia ${readBack.containsSyntheticMedia ?? 'unset'}, not ${metadata.containsSyntheticMedia}`,
+      );
     }
     if (!sameInstant(readBack.publishAt, metadata.publishAt)) {
       throw new Error(`YouTube holds publishAt ${readBack.publishAt ?? 'none'}, not ${metadata.publishAt ?? 'none'}`);

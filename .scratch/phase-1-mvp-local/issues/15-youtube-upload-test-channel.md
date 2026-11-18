@@ -36,4 +36,6 @@ Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 5 files, 103 passed, 0 faile
 
 Code review (high, not fixed, awaiting the operator): (1) a 200/201 session response with an unparsable body loses the video ID, so a later Retry could duplicate; (2) read-back does not confirm `containsSyntheticMedia`; (3) a 401 is not retried after a refresh and maps to `other`; (4) `uploadTarget` duplicates the flat token/channel fields; (5) `DryRunYouTubeClient` reports a channel no guard accepts; (6) no automated test for `HttpYouTubeClient` (deferred to ticket 19 by the operator); (7) unused `'production'` branch and `fetch` option.
 
-Remaining: decide on review findings 1–3; record the verbatim YouTube Studio AI-disclosure wording and date in plan §16 (ADR-0006); doc drift listed in the acceptance reply.
+Follow-up (2026-11-19): finding 2 fixed with the operator's agreement. The read-back now also requires `containsSyntheticMedia` to equal the value sent, and a missing value counts as a mismatch; tests "does not mark the video PUBLISHED when YouTube does not hold the synthetic-media disclosure sent (ADR-0006)" and "… when the read-back omits the synthetic-media disclosure". `npx vitest run`: 105 passed. Findings 1 and 3 go to ticket 16; 4 and 7 to ticket 21; 6 to ticket 19.
+
+Remaining: the operator confirms the Operator step; record the verbatim YouTube Studio AI-disclosure wording and date in plan §16 (ADR-0006); doc drift listed in the acceptance reply.
