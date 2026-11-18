@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +8,33 @@ import { openDatabase, type Db } from '../src/db/database.ts';
 import { IllegalTransitionError, transitionVideoState } from '../src/db/video-state-store.ts';
 import type { VideoState } from '../src/domain/video-states.ts';
 import { FakeClock } from './fakes/fake-clock.ts';
+
+/**
+ * Holds `BEGIN IMMEDIATE` on `file` from a worker thread for `ms`, standing in for the other
+ * process (approver or pipeline). A thread is needed because the SQLite busy wait blocks this one.
+ */
+async function holdWriteLock(file: string, ms: number): Promise<{ finished: Promise<void> }> {
+  const worker = new Worker(
+    `const { workerData, parentPort } = require('node:worker_threads');
+     const Database = require(workerData.modulePath);
+     const db = new Database(workerData.file);
+     db.exec('BEGIN IMMEDIATE');
+     parentPort.postMessage('locked');
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, workerData.ms);
+     db.exec('COMMIT');
+     db.close();`,
+    { eval: true, workerData: { file, ms, modulePath: createRequire(import.meta.url).resolve('better-sqlite3') } },
+  );
+  const finished = new Promise<void>((resolve, reject) => {
+    worker.once('error', reject);
+    worker.once('exit', () => resolve());
+  });
+  await new Promise<void>((resolve, reject) => {
+    worker.once('message', () => resolve());
+    worker.once('error', reject);
+  });
+  return { finished };
+}
 
 /** Every edge of docs/plan-v3.md §10.1, ADR-0001, ADR-0014 and ADR-0015, written out by hand. */
 const EXPECTED_EDGES: [VideoState, VideoState][] = [
@@ -80,6 +109,46 @@ describe('transitionVideoState', () => {
        VALUES (?, ?, '2026-11-18T00:00:00.000Z', 1, 35, '2026-11-18T00:00:00.000Z')`,
     ).run(id, state);
   }
+
+  describe('while another connection holds the write lock', () => {
+    const SHORT_BUSY_TIMEOUT_MS = 50;
+
+    beforeEach(() => {
+      db.close();
+      db = openDatabase(join(dir, 'system.db'), { busyTimeoutMs: SHORT_BUSY_TIMEOUT_MS });
+      insertVideo('0123456789ab', 'SCRIPT_REVIEW');
+    });
+
+    it('retries past busy_timeout and wins once the writer commits', async () => {
+      const writer = await holdWriteLock(join(dir, 'system.db'), 300);
+
+      const won = transitionVideoState(db, clock, { videoId: '0123456789ab', from: 'SCRIPT_REVIEW', to: 'SCRIPT_APPROVED' });
+
+      await writer.finished;
+      expect(won).toBe(true);
+      expect(stateOf('0123456789ab')).toMatchObject({ state: 'SCRIPT_APPROVED' });
+    });
+
+    it('gives up with SQLITE_BUSY after a bounded number of retries', async () => {
+      const writer = await holdWriteLock(join(dir, 'system.db'), 4000);
+      const started = Date.now();
+
+      let thrown: unknown;
+      try {
+        transitionVideoState(db, clock, { videoId: '0123456789ab', from: 'SCRIPT_REVIEW', to: 'SCRIPT_APPROVED' });
+      } catch (error) {
+        thrown = error;
+      }
+      const elapsed = Date.now() - started;
+
+      await writer.finished;
+      expect((thrown as { code?: string } | undefined)?.code).toBe('SQLITE_BUSY');
+      expect(elapsed).toBeGreaterThan(3 * SHORT_BUSY_TIMEOUT_MS);
+      expect(elapsed).toBeLessThan(4000);
+      expect(stateOf('0123456789ab')).toMatchObject({ state: 'SCRIPT_REVIEW' });
+      expect(logOf('0123456789ab')).toEqual([]);
+    });
+  });
 
   const stateOf = (id: string) => db.prepare(`SELECT state, state_updated_at FROM videos WHERE id = ?`).get(id);
   const logOf = (id: string) =>

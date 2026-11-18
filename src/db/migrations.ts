@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { writeTransaction } from './write-transaction.ts';
 
 /**
  * Migration 1 is the schema of docs/plan-v3.md §11 as written (it consolidates ADR-0002,
@@ -158,18 +159,18 @@ CREATE TABLE heartbeat (
 const MIGRATIONS: readonly string[] = [SCHEMA_V1];
 
 /**
- * Applies every pending migration, each in its own `BEGIN IMMEDIATE` transaction so two
- * processes starting together cannot apply the same one twice. Safe to call on every start.
+ * Applies every pending migration, each in its own write transaction (`BEGIN IMMEDIATE`, with
+ * bounded SQLITE_BUSY retries) so two processes starting together cannot apply the same one
+ * twice. Safe to call on every start.
  */
 export function migrate(db: Database.Database): void {
-  const apply = db.transaction((version: number) => {
-    // Re-read inside the write lock: the other process may have migrated meanwhile.
-    if ((db.pragma('user_version', { simple: true }) as number) !== version) return;
-    db.exec(MIGRATIONS[version]!);
-    db.pragma(`user_version = ${version + 1}`);
-  });
   for (let version = currentVersion(db); version < MIGRATIONS.length; version = currentVersion(db)) {
-    apply.immediate(version);
+    writeTransaction(db, () => {
+      // Re-read inside the write lock: the other process may have migrated meanwhile.
+      if (currentVersion(db) !== version) return;
+      db.exec(MIGRATIONS[version]!);
+      db.pragma(`user_version = ${version + 1}`);
+    });
   }
 }
 
