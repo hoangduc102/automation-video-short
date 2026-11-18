@@ -30,7 +30,7 @@ Evidence per checkbox:
 2. Upload Session URI: `test/youtube-upload.test.ts` › "persists the Upload Session URI before the first byte is sent", "keeps the Upload Session URI out of the log, Telegram and the stored error"; `test/run-once.test.ts` › "keeps tokens, keys and Upload Session URIs out of the log when a send fails".
 3. Metadata: `test/youtube-upload.test.ts` › "uploads a scheduled video as private with its publishAt, and confirms both on read-back", "sends no publishAt for a video published now", "sets containsSyntheticMedia from SYNTHETIC_MEDIA_FLAG", "fits 5000 bytes with sources, the Wikipedia attribution and an untruncated final ref line"; `test/walking-skeleton.test.ts` › "uploads through the YouTube port, records the YouTube ID, marks the Topic used and sends a link".
 4. Read-back and PUBLISHED: `test/youtube-upload.test.ts` › "does not mark the video PUBLISHED when YouTube holds another privacyStatus than the one sent", "… another publishAt than the one sent"; `test/walking-skeleton.test.ts` › "uploads through the YouTube port, …", "records the YouTube ID as soon as the upload completes, even when the read-back fails".
-5. Operator step: the operator's own run on 2026-11-18 (video `wxz02b8jvwez` → `ZdGaqS7CUnY`, checked in YouTube Studio); awaiting the operator's confirmation in this review.
+5. Operator step: the operator's own run on 2026-11-18 (video `wxz02b8jvwez` → `ZdGaqS7CUnY`, checked in YouTube Studio); confirmed by the operator on 2026-11-19.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 5 files, 103 passed, 0 failed, 0 skipped. No `.env`, `data/` or secret-shaped strings in `2cfca89..HEAD`. The only real YouTube upload was the operator's run above; the agent probed `HttpYouTubeClient` only with a stubbed `fetch`.
 
@@ -38,4 +38,6 @@ Code review (high, not fixed, awaiting the operator): (1) a 200/201 session resp
 
 Follow-up (2026-11-19): finding 2 fixed with the operator's agreement. The read-back now also requires `containsSyntheticMedia` to equal the value sent, and a missing value counts as a mismatch; tests "does not mark the video PUBLISHED when YouTube does not hold the synthetic-media disclosure sent (ADR-0006)" and "… when the read-back omits the synthetic-media disclosure". `npx vitest run`: 105 passed. Findings 1 and 3 go to ticket 16; 4 and 7 to ticket 21; 6 to ticket 19.
 
-Remaining: the operator confirms the Operator step; record the verbatim YouTube Studio AI-disclosure wording and date in plan §16 (ADR-0006); doc drift listed in the acceptance reply.
+Operator step confirmed by the operator on 2026-11-19.
+
+Remaining: record the verbatim YouTube Studio AI-disclosure wording and date in plan §16 (ADR-0006); doc drift listed in the acceptance reply.
