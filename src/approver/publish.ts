@@ -12,7 +12,10 @@ import { pendingPaths } from '../storage/paths.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { buildDescription } from '../youtube/description.ts';
 
-/** YouTube category "Education". Plan §10.4 lists categoryId without a value (open gap). */
+/**
+ * YouTube category "Education" for every upload. Plan §10.4 lists categoryId without a
+ * value; the operator chose 27 on 2026-11-18.
+ */
 const CATEGORY_EDUCATION = '27';
 
 export interface PublishDeps {
