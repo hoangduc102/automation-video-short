@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
+import { enterReview, getVideo, recordVideoError, rotateNonce, scriptOf, setColumns } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { narrationOf } from '../domain/script.ts';
 import type { VideoState } from '../domain/video-states.ts';
@@ -93,6 +93,25 @@ export async function produceVideo(ctx: PipelineContext, videoId: string): Promi
   if (nonce === null) throw new Error(`Video ${videoId} left RENDERED before Gate 2`);
   report.video(videoId, 'VIDEO_REVIEW');
   await report.step('gate2', () => sendGate2(ctx, videoId, nonce, paths.final));
+}
+
+/**
+ * Resends every Gate 2 video whose message ID was never saved (the upload to Telegram
+ * failed), with a fresh nonce, from the file already in `pending/`. Mirrors the Gate 1
+ * resend of ADR-0001 so a rendered video is never stranded in VIDEO_REVIEW.
+ */
+export async function resendUnsentGate2(ctx: PipelineContext): Promise<void> {
+  const pending = ctx.db
+    .prepare(`SELECT id FROM videos WHERE state = 'VIDEO_REVIEW' AND tg_message_id IS NULL ORDER BY created_at`)
+    .pluck()
+    .all() as string[];
+  for (const videoId of pending) {
+    const nonce = rotateNonce(ctx.db, ctx.ports.random, videoId);
+    ctx.report.video(videoId, 'VIDEO_REVIEW');
+    await ctx.report.step('gate2 resend', () =>
+      sendGate2(ctx, videoId, nonce, pendingPaths(ctx.config.dataDir, videoId).final),
+    );
+  }
 }
 
 async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string, filePath: string): Promise<void> {

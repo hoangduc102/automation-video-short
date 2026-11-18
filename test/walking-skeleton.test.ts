@@ -285,6 +285,27 @@ describe('walking skeleton: approved script to Gate 2', () => {
     expect(report).toMatch(/tts \d+\.\ds · render \d+\.\ds · encode \d+\.\ds · gate2 \d+\.\ds/);
   });
 
+  it('resends Gate 2 on the next run, without rendering again, when the video was not delivered', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+    await scenario.press(buttonsOf(gate1).named(/Duyệt/));
+    scenario.telegram.failSendsMatching(/Cổng 2/);
+    await scenario.runOnce();
+    expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tg_message_id: null });
+    const firstNonce = videoRow(scenario)!.callback_nonce;
+
+    scenario.telegram.failSendsMatching(null);
+    await scenario.runOnce();
+
+    const video = videoRow(scenario)!;
+    const [gate2] = scenario.telegram.videos;
+    expect(gate2).toBeDefined();
+    expect(video.tg_message_id).toBe(scenario.telegram.sentMessageIdOf(gate2!));
+    expect(video.callback_nonce).not.toBe(firstNonce);
+    expect(buttonsOf(gate2).all[0]!.callbackData).toBe(`v2p:${video.callback_nonce as string}`);
+    expect(scenario.renderer.requests).toHaveLength(1);
+  });
+
   it('parks the video in FAILED_TTS when synthesis fails', async () => {
     const scenario = await createScenario();
     const { gate1 } = await reachGate1(scenario);

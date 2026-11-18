@@ -190,6 +190,20 @@ describe('secret redaction', () => {
 });
 
 describe('failure reporting', () => {
+  it('logs the network error a Telegram client wraps in `error` (grammY HttpError)', async () => {
+    const scenario = await createScenario();
+    scenario.telegram.failNextSend(
+      Object.assign(new Error("Network request for 'sendMessage' failed!"), {
+        name: 'HttpError',
+        error: new Error('request to https://api.telegram.org failed, reason: read ECONNRESET'),
+      }),
+    );
+
+    await scenario.runOnce();
+
+    expect(scenario.logLines.join('\n')).toContain('read ECONNRESET');
+  });
+
   it('logs the cause chain of a failure, not just the outer message', async () => {
     const scenario = await createScenario();
     scenario.telegram.failNextSend(

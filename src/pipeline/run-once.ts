@@ -13,7 +13,7 @@ import { escapeHtml } from '../telegram/html.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import { admitVideo } from './admission.ts';
 import type { CorePorts, PipelineContext, WorkPorts } from './context.ts';
-import { nextVideoToProduce, produceVideo } from './production.ts';
+import { nextVideoToProduce, produceVideo, resendUnsentGate2 } from './production.ts';
 import { RunReport } from './run-report.ts';
 import { acquireRunLock } from './run-lock.ts';
 import { resendUnsentGate1, scriptVideo } from './scripting.ts';
@@ -98,6 +98,7 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
 
 async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
   await resendUnsentGate1(ctx);
+  await resendUnsentGate2(ctx);
   const approved = nextVideoToProduce(ctx);
   if (approved !== undefined) return produceVideo(ctx, approved);
   const admitted = await ctx.report.step('admission', () =>

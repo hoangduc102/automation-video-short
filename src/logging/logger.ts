@@ -98,7 +98,17 @@ export function describeError(error: unknown): string {
     const text =
       current instanceof Error ? (current.stack ?? `${current.name}: ${current.message}`) : String(current);
     parts.push(depth === 0 ? text : `Caused by: ${text}`);
-    current = current instanceof Error ? current.cause : undefined;
+    current = current instanceof Error ? innerError(current) : undefined;
   }
   return parts.join('\n');
+}
+
+/**
+ * The error this one wraps: the standard `cause`, or `error`, where some clients keep it
+ * (grammY's HttpError holds the underlying network failure there).
+ */
+function innerError(error: Error): unknown {
+  if (error.cause !== undefined) return error.cause;
+  const wrapped = (error as { error?: unknown }).error;
+  return wrapped instanceof Error ? wrapped : undefined;
 }
