@@ -4,16 +4,20 @@
 
 **Blocked by:** 02 (Walking skeleton: fixture topic to PUBLISHED with fakes)
 
-**Status:** ready-for-human
+**Status:** resolved
 
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user story 111.
 
 - [x] Image builds for arm64 with native modules compiled in a multi-stage build; Chromium flags are set only in the image.
 - [x] `run-once` in mock mode inside the container renders one scene and exits 0.
 - [x] CI (or a documented command) also builds against Node 26.
-- [ ] Operator step: run the smoke test on the Oracle A1 instance and record the result in plan §16.
+- [x] Operator step: run the smoke test on the Oracle A1 instance and record the result in plan §16.
 
 ## Comments
+
+### 2026-11-18: closed
+
+The operator ran `deploy/smoke-arm64.sh` and `deploy/smoke-arm64.sh 26` on `VM.Standard.A2.Flex` (native arm64, Ubuntu 24.04.5). Both printed `smoke: ok` (Node 24.22.3 and 26.13.1, `renderSeconds` 63). The operator decided that this A2 run counts for P1, because A2 is also arm64. P2 must still be measured on A1 (ADR-0008). Recorded and checked in plan §16.
 
 ### 2026-11-18: agent work done; operator step left
 

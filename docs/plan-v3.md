@@ -659,8 +659,8 @@ Ghi kết quả và ngày kiểm tra cho từng mục:
   - Groq (`openai/gpt-oss-120b` và `20b`, xem `docs/research/groq-limits.md`): 30 RPM, 1.000 RPD, 8.000 TPM (nút thắt cổ chai chính, cần kiểm tra header `x-ratelimit-remaining-tokens`), 200.000 TPD. Cả hai model đều là Production, hỗ trợ strict JSON Schema (`strict: true`) qua constrained decoding, không có lịch deprecation.
   - Gemini API (`gemini-3.5-flash-lite`, xem `docs/research/gemini-provider2.md` và ADR-0003): GA, hỗ trợ strict schema qua `responseJsonSchema` + constrained decoding; rate limits được quản lý động theo project tại `aistudio.google.com/rate-limit`.
 - [ ] Vùng giao diện Shorts che khung hình trên điện thoại thật
-- [ ] Smoke test arm64 trên Oracle A1 (điều kiện tiên quyết P1, mục 13; lệnh `deploy/smoke-arm64.sh`, xem `deploy/README.md`): ghi ngày, phiên bản Node và dòng `smoke: ok` hoặc lỗi
-  - Chạy tạm trên `VM.Standard.A2.Flex` (2 OCPU/12GB, Ubuntu 24.04.5, `aarch64`, Docker 29.10.0), ngày `2026-11-18`; chưa tính là đạt P1, chờ chạy lại trên A1:
+- [x] Smoke test arm64 trên Oracle A1 (điều kiện tiên quyết P1, mục 13; lệnh `deploy/smoke-arm64.sh`, xem `deploy/README.md`): ghi ngày, phiên bản Node và dòng `smoke: ok` hoặc lỗi
+  - Chạy trên `VM.Standard.A2.Flex` (2 OCPU/12GB, Ubuntu 24.04.5, `aarch64`, Docker 29.10.0), ngày `2026-11-18`. Quyết định của operator ngày `2026-11-18`: lần chạy trên A2 (cũng là arm64) được tính là đạt P1; P2 (benchmark render) vẫn bắt buộc đo trên A1 (ADR-0008):
     - Node 24: `smoke: ok {"platform":"linux-arm64","node":"v24.22.3",...,"durationMs":23834,"renderSeconds":63}`
     - Node 26: `smoke: ok {"platform":"linux-arm64","node":"v26.13.1",...,"durationMs":23834,"renderSeconds":63}`
 - [ ] Thời gian render và RAM đỉnh thực tế (đo ở điều kiện tiên quyết P2, mục 13)
