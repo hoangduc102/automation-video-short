@@ -6,6 +6,7 @@ import type {
   SentMessage,
   TelegramClient,
   TelegramUpdate,
+  UpdateBatch,
 } from '../../src/ports/telegram.ts';
 
 /** Records every outgoing call; `failNextSend` and `holdSends` script failures and delays. */
@@ -90,7 +91,9 @@ export class FakeTelegramClient implements TelegramClient {
     this.callbackAnswers.push(request);
   }
 
-  async getUpdates(): Promise<TelegramUpdate[]> {
-    return this.#pendingUpdates.splice(0);
+  async getUpdates(): Promise<UpdateBatch> {
+    const updates = this.#pendingUpdates.splice(0);
+    const last = updates.at(-1);
+    return { updates, nextOffset: last === undefined ? undefined : last.updateId + 1 };
   }
 }

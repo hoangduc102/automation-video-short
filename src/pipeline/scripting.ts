@@ -3,6 +3,7 @@ import { transitionVideoState } from '../db/video-state-store.ts';
 import {
   enterReview,
   getVideo,
+  recordVideoError,
   releaseTopicAfterLlmFailure,
   replaceClaims,
   rotateNonce,
@@ -108,7 +109,7 @@ export async function sendGate1(ctx: PipelineContext, videoId: string, nonce: st
     db.prepare(`UPDATE videos SET tg_message_id = ? WHERE id = ? AND callback_nonce = ?`).run(sent.messageId, videoId, nonce);
   } catch (error) {
     ctx.log.error(`gate1 message for ${videoId} was not sent; it is resent on the next run`, error);
-    ctx.report.note(`gate1 send failed for ${videoId}; retried next run`);
+    ctx.report.note(`Tin duyệt kịch bản của ${videoId} chưa gửi được; lần chạy sau sẽ gửi lại`);
   }
 }
 
@@ -219,9 +220,9 @@ function failBeforeGate1(ctx: PipelineContext, videoId: string, state: VideoStat
   writeTransaction(db, () => {
     const moved = transitionVideoState(db, ports.clock, { videoId, from: state, to: 'FAILED_LLM', note: 'scripting failed' });
     if (!moved) return;
-    setColumns(db, videoId, { error: ctx.log.redact(describeError(error)).slice(0, 2000) });
+    recordVideoError(db, ctx.log, videoId, error);
     releaseTopicAfterLlmFailure(db, getVideo(db, videoId).topic_id);
   });
   ctx.report.video(videoId, 'FAILED_LLM');
-  ctx.report.note(`error: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+  ctx.report.note(`Lỗi: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
 }

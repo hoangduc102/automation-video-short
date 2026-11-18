@@ -1,6 +1,6 @@
-import type Database from 'better-sqlite3';
 import { generateCallbackNonce, generateVideoId } from '../domain/ids.ts';
 import type { Claim, Script } from '../domain/script.ts';
+import { describeError, type Logger } from '../logging/logger.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { RandomSource } from '../ports/random.ts';
@@ -143,11 +143,16 @@ export function setColumns(db: Db, videoId: string, columns: Record<string, stri
   });
 }
 
+/** Stores a redacted, bounded description of the failure on the video (`videos.error`). */
+export function recordVideoError(db: Db, log: Logger, videoId: string, error: unknown): void {
+  setColumns(db, videoId, { error: log.redact(describeError(error)).slice(0, 2000) });
+}
+
 /**
  * Topic consequence of FAILED_LLM (plan §10.1): back to ready with `fail_count + 1`, and
  * blocked after the third failure.
  */
-export function releaseTopicAfterLlmFailure(db: Database.Database, topicId: number): void {
+export function releaseTopicAfterLlmFailure(db: Db, topicId: number): void {
   db.prepare(
     `UPDATE topics SET fail_count = fail_count + 1,
        status = CASE WHEN fail_count + 1 >= 3 THEN 'blocked' ELSE 'ready' END

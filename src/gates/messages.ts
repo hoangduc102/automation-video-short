@@ -28,7 +28,7 @@ export function gate1Message(input: {
   nonce: string;
 }): { text: string; replyMarkup: ReplyMarkup } {
   const { brief, script } = input;
-  const lines = [
+  const head = [
     `<b>Cổng 1 · Duyệt kịch bản</b>`,
     `Video <code>${escapeHtml(input.videoId)}</code> · ${escapeHtml(input.topicTitle)}`,
     '',
@@ -40,6 +40,8 @@ export function gate1Message(input: {
     '',
     `<b>Tiêu đề:</b> ${escapeHtml(script.title)}`,
     `<b>Hook:</b> ${escapeHtml(script.hook)}`,
+  ];
+  const body = [
     ...script.scenes.map(
       (scene) => `<b>${scene.id}. ${escapeHtml(scene.headline)}</b> [${escapeHtml(scene.component)}]\n${escapeHtml(scene.narration)}`,
     ),
@@ -49,12 +51,14 @@ export function gate1Message(input: {
     ...input.sources.map(
       (source) => `${escapeHtml(source.claimId)}: “${escapeHtml(source.quote)}”\n${escapeHtml(source.url)}`,
     ),
+  ];
+  const foot = [
     '',
     `Góc nhìn: ${escapeHtml(script.angle_type)} · Khuôn: ${escapeHtml(script.structure_id)}`,
     `Generator: ${escapeHtml(input.generatorModel)} · ${script.target_seconds}s`,
   ];
   return {
-    text: fit(lines.join('\n'), MESSAGE_LIMIT),
+    text: joinWithinLimit(head, body, foot, MESSAGE_LIMIT),
     replyMarkup: {
       kind: 'inline_keyboard',
       rows: [
@@ -87,7 +91,7 @@ export function gate2Caption(input: {
   ].join('\n');
   const room = CAPTION_LIMIT - head.length - 2;
   return {
-    caption: `${head}\n\n${fit(escapeHtml(script.description), room)}`,
+    caption: `${head}\n\n${truncateEscaped(escapeHtml(script.description), room)}`,
     replyMarkup: {
       kind: 'inline_keyboard',
       rows: [[button('Duyệt và đăng công khai', GateAction.PUBLISH_NOW, input.nonce)]],
@@ -95,8 +99,27 @@ export function gate2Caption(input: {
   };
 }
 
-/** Cuts escaped text to `limit` without splitting an HTML entity. */
-function fit(text: string, limit: number): string {
+/**
+ * Joins complete lines (each closes its own tags) and, when the result would exceed `limit`,
+ * drops body lines from the end instead of cutting mid-line, so the HTML stays valid and the
+ * header and footer always survive. The full split view arrives with the Edit Sheet (ticket 08).
+ */
+function joinWithinLimit(head: readonly string[], body: readonly string[], foot: readonly string[], limit: number): string {
+  const all = [...head, ...body, ...foot].join('\n');
+  if (all.length <= limit) return all;
+  const markerRoom = 64; // "… (bỏ bớt N dòng vì quá dài)" plus newlines
+  const kept: string[] = [];
+  let size = [...head, ...foot].join('\n').length + markerRoom;
+  for (const line of body) {
+    if (size + line.length + 1 > limit) break;
+    kept.push(line);
+    size += line.length + 1;
+  }
+  return [...head, ...kept, `… (bỏ bớt ${body.length - kept.length} dòng vì quá dài)`, ...foot].join('\n');
+}
+
+/** Truncates escaped text to `limit` without splitting an HTML entity. */
+function truncateEscaped(text: string, limit: number): string {
   if (text.length <= limit) return text;
   let cut = text.slice(0, Math.max(0, limit - 1));
   const amp = cut.lastIndexOf('&');

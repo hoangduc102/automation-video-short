@@ -74,7 +74,12 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
       }
       const ctx: PipelineContext = { db, config, ports: { ...ports, ...deps.workPorts(config) }, log, report };
       await doOneUnitOfWork(ctx);
-      await ports.telegram.sendMessage({ chatId: config.telegram.chatId, text: report.format() });
+      try {
+        await ports.telegram.sendMessage({ chatId: config.telegram.chatId, text: report.format() });
+      } catch (error) {
+        // The work is done and recorded; a lost report must not turn the run into a failure.
+        log.error('the run report was not sent', error);
+      }
       log.info('run-once finished');
       return { exitCode: ExitCode.OK };
     } finally {

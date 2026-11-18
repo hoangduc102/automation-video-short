@@ -10,6 +10,7 @@ import type {
   SentMessage,
   TelegramClient,
   TelegramUpdate,
+  UpdateBatch,
 } from '../ports/telegram.ts';
 
 /**
@@ -57,16 +58,20 @@ export class GrammyTelegramClient implements TelegramClient {
     });
   }
 
-  async getUpdates(request: GetUpdatesRequest): Promise<TelegramUpdate[]> {
+  async getUpdates(request: GetUpdatesRequest): Promise<UpdateBatch> {
     const updates = await this.#api.getUpdates({
       ...(request.offset !== undefined && { offset: request.offset }),
       timeout: request.timeoutSeconds,
       allowed_updates: ['message', 'callback_query'],
     });
-    return updates.flatMap((update) => {
-      const mapped = fromApiUpdate(update);
-      return mapped ? [mapped] : [];
-    });
+    const last = updates.at(-1);
+    return {
+      updates: updates.flatMap((update) => {
+        const mapped = fromApiUpdate(update);
+        return mapped ? [mapped] : [];
+      }),
+      nextOffset: last === undefined ? request.offset : last.update_id + 1,
+    };
   }
 }
 

@@ -8,7 +8,7 @@ export interface TelegramClient {
   editReplyMarkup(request: EditReplyMarkupRequest): Promise<void>;
   answerCallbackQuery(request: AnswerCallbackQueryRequest): Promise<void>;
   /** One long-polling round: returns updates after `offset`, waiting up to `timeoutSeconds`. */
-  getUpdates(request: GetUpdatesRequest): Promise<TelegramUpdate[]>;
+  getUpdates(request: GetUpdatesRequest): Promise<UpdateBatch>;
 }
 
 export interface InlineButton {
@@ -59,6 +59,16 @@ export interface AnswerCallbackQueryRequest {
 export interface GetUpdatesRequest {
   offset?: number;
   timeoutSeconds: number;
+}
+
+export interface UpdateBatch {
+  /** The updates the approver handles (callback queries and text messages). */
+  updates: TelegramUpdate[];
+  /**
+   * Offset for the next poll: one past the highest update ID Telegram returned, including
+   * updates of other kinds that were dropped, so they are confirmed and never re-delivered.
+   */
+  nextOffset: number | undefined;
 }
 
 export interface TelegramChat {

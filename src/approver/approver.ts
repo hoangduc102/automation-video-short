@@ -9,8 +9,7 @@ import { GateAction, parseCallbackData } from '../gates/callback-data.ts';
 import { createLogger, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
-import type { RandomSource } from '../ports/random.ts';
-import type { TelegramClient, TelegramUpdate } from '../ports/telegram.ts';
+import type { TelegramClient, TelegramUpdate, UpdateBatch } from '../ports/telegram.ts';
 import type { YouTubeClient } from '../ports/youtube.ts';
 import { publishVideo } from './publish.ts';
 
@@ -19,7 +18,6 @@ export const EXPIRED_BUTTON = 'Nút đã hết hạn';
 export interface ApproverPorts {
   telegram: TelegramClient;
   clock: Clock;
-  random: RandomSource;
   youtube: YouTubeClient;
 }
 
@@ -173,9 +171,9 @@ export async function runApprover(deps: ApproverDeps & { signal: AbortSignal }):
   try {
     let offset: number | undefined;
     while (!deps.signal.aborted) {
-      let updates: TelegramUpdate[];
+      let batch: UpdateBatch;
       try {
-        updates = await deps.ports.telegram.getUpdates({
+        batch = await deps.ports.telegram.getUpdates({
           ...(offset === undefined ? {} : { offset }),
           timeoutSeconds: POLL_TIMEOUT_SECONDS,
         });
@@ -184,14 +182,15 @@ export async function runApprover(deps: ApproverDeps & { signal: AbortSignal }):
         await sleep(POLL_RETRY_MS, deps.signal);
         continue;
       }
-      for (const update of updates) {
+      for (const update of batch.updates) {
         try {
           await approver.handleUpdate(update);
         } catch (error) {
           log.error(`update ${update.updateId} failed`, error);
         }
-        offset = update.updateId + 1;
       }
+      // Advance past every returned update, handled or not; replays are harmless (CAS).
+      offset = batch.nextOffset ?? offset;
     }
     log.info('approver stopped');
     return ExitCode.OK;

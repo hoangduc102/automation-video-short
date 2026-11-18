@@ -85,7 +85,7 @@ async function main(argv: string[]): Promise<number> {
       return runApprover({
         env,
         // Walking skeleton (ticket 02): uploads are a dry run that never contacts YouTube.
-        ports: { telegram, clock: systemClock, random: cryptoRandomSource, youtube: new DryRunYouTubeClient() },
+        ports: { telegram, clock: systemClock, youtube: new DryRunYouTubeClient() },
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'approver.log')),
         signal: stop.signal,
       });

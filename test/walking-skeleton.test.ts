@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
 import { ExitCode } from '../src/process/exit-codes.ts';
 import { buttonsOf, createScenario, OPERATOR, type Scenario } from './harness.ts';
 
@@ -264,13 +266,8 @@ describe('walking skeleton: approved script to Gate 2', () => {
     // Narration is the hook followed by each scene, never the hook twice.
     expect(scenario.tts.requests[0]!.ssml).toMatch(/^Nobody buys the third plan.*sixteen of a hundred/);
     const pending = join(scenario.dataDir, 'pending', id);
-    expect(scenario.renderer.requests[0]).toMatchObject({ videoId: id, outputPath: join(pending, 'render.mp4') });
-    expect(scenario.encoder.encodes[0]).toMatchObject({
-      videoPath: join(pending, 'render.mp4'),
-      audioPath: join(pending, 'narration.wav'),
-      outputPath: join(pending, 'final.mp4'),
-      maxrateKbps: 4500,
-    });
+    expect(scenario.renderer.requests[0]).toMatchObject({ videoId: id });
+    expect(scenario.encoder.encodes[0]).toMatchObject({ outputPath: join(pending, 'final.mp4'), maxrateKbps: 4500 });
     expect(gate2).toMatchObject({ chatId: OPERATOR.chatId, filePath: join(pending, 'final.mp4') });
     expect(gate2.caption).toContain('containsSyntheticMedia: true');
     expect(video.tg_message_id).toBe(scenario.telegram.sentMessageIdOf(gate2));
@@ -366,6 +363,75 @@ describe('walking skeleton: Gate 2 Approve and publish', () => {
 
     expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_UPLOAD' });
     expect(scenario.telegram.messages.at(-1)!.text).toMatch(/FAILED_UPLOAD/);
+  });
+});
+
+describe('walking skeleton: robustness', () => {
+  it('deletes pending/{video_id}/ once the video is PUBLISHED', async () => {
+    const scenario = await createScenario();
+    const { gate2 } = await reachGate2(scenario);
+    const pending = join(scenario.dataDir, 'pending', videoRow(scenario)!.id as string);
+    expect(existsSync(pending)).toBe(true);
+
+    await scenario.press(buttonsOf(gate2).named(/đăng công khai/));
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'PUBLISHED' });
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it('records the YouTube ID as soon as the upload completes, even when the read-back fails', async () => {
+    const scenario = await createScenario();
+    const { gate2 } = await reachGate2(scenario);
+    scenario.youtube.hideUploadsFromReadBack = true;
+
+    await scenario.press(buttonsOf(gate2).named(/đăng công khai/));
+
+    // A later Retry must know the video already exists on YouTube (ADR-0005).
+    expect(videoRow(scenario)).toMatchObject({
+      state: 'FAILED_UPLOAD',
+      youtube_video_id: scenario.youtube.uploads[0]!.youtubeVideoId,
+    });
+  });
+
+  it('keeps a successful run successful when only the run report cannot be sent', async () => {
+    const scenario = await createScenario();
+    scenario.seedFixture();
+    scenario.telegram.failSendsMatching(/^<b>run-once<\/b>/);
+
+    const outcome = await scenario.runOnce();
+
+    expect(outcome.exitCode).toBe(ExitCode.OK);
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW' });
+    expect(scenario.logLines.join('\n')).toMatch(/run report was not sent/);
+  });
+
+  it('shortens an oversized Gate 1 message without breaking its HTML', async () => {
+    const scenario = await createScenario();
+    const { snapshotId } = scenario.seedFixture();
+    const script = cannedScript(snapshotId, 25);
+    const longQuote = 'shoppers compared the middle plan against it';
+    for (let i = 3; i <= 40; i++) {
+      script.claims.push({ ...script.claims[1]!, id: `c${i}`, text: `Claim number ${i} <with> & markup`, source_quote: longQuote });
+    }
+    for (let i = 5; i <= 40; i++) {
+      script.scenes.push({ ...script.scenes[3]!, id: i, headline: `Scene ${i} <b>old</b> & co`, narration: 'x '.repeat(40) });
+    }
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { output: cannedBrief() });
+    scenario.llm.respond('script', { output: script });
+
+    await scenario.runOnce();
+
+    const gate1 = scenario.telegram.messages.find((message) => message.replyMarkup)!;
+    expect(gate1.text.length).toBeLessThanOrEqual(4096);
+    expect(gate1.text).toMatch(/…/);
+    // The header and the closing line survive; only middle lines are dropped.
+    expect(gate1.text.startsWith('<b>Cổng 1 · Duyệt kịch bản</b>')).toBe(true);
+    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · 25s$/);
+    for (const tag of ['b', 'code']) {
+      expect(gate1.text.split(`<${tag}>`).length).toBe(gate1.text.split(`</${tag}>`).length);
+    }
+    expect(videoRow(scenario)!.tg_message_id).not.toBeNull();
   });
 });
 

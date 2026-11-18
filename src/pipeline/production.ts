@@ -1,11 +1,10 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, scriptOf, setColumns } from '../db/videos.ts';
+import { enterReview, getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { narrationOf } from '../domain/script.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { gate2Caption } from '../gates/messages.ts';
-import { describeError } from '../logging/logger.ts';
 import type { WordBoundary } from '../ports/tts.ts';
 import { pendingPaths } from '../storage/paths.ts';
 import { escapeHtml } from '../telegram/html.ts';
@@ -118,7 +117,7 @@ async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string, f
       .run(sent.messageId, videoId, nonce);
   } catch (error) {
     ctx.log.error(`gate2 message for ${videoId} was not sent`, error);
-    ctx.report.note(`gate2 send failed for ${videoId}`);
+    ctx.report.note(`Tin duyệt video của ${videoId} chưa gửi được`);
   }
 }
 
@@ -146,11 +145,11 @@ async function runStage(ctx: PipelineContext, videoId: string, stage: Stage, wor
     ctx.log.error(`${stage.running} failed for ${videoId}`, error);
     writeTransaction(db, () => {
       if (transitionVideoState(db, ports.clock, { videoId, from: stage.running, to: stage.failed })) {
-        setColumns(db, videoId, { error: ctx.log.redact(describeError(error)).slice(0, 2000) });
+        recordVideoError(db, ctx.log, videoId, error);
       }
     });
     ctx.report.video(videoId, stage.failed);
-    ctx.report.note(`error: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+    ctx.report.note(`Lỗi: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
     return false;
   }
   if (!transitionVideoState(db, ports.clock, { videoId, from: stage.running, to: stage.done })) {

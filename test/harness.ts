@@ -148,7 +148,6 @@ export async function createScenario(): Promise<Scenario> {
         ports: {
           telegram: scenario.telegram,
           clock: scenario.clock,
-          random: scenario.random,
           youtube: scenario.youtube,
         },
         logSink: { write: (line) => scenario.logLines.push(line) },

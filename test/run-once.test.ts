@@ -147,30 +147,33 @@ describe('secret redaction', () => {
     'GOCSPX-clientSecretNotInEnv_0123',
   ];
 
-  it('keeps tokens, keys and Upload Session URIs out of the log when a run fails', async () => {
-    const scenario = await createScenario();
-    scenario.telegram.failNextSend(LEAKY_ERROR);
-
-    const outcome = await scenario.runOnce();
-
-    expect(outcome.exitCode).toBe(ExitCode.FAILURE);
-    const log = scenario.logLines.join('\n');
-    expect(log).toContain('run-once failed');
-    expect(log).toContain('[REDACTED]');
-    for (const secret of LEAKED) expect(log).not.toContain(secret);
-  });
-
-  it('sends the operator a redacted stack trace', async () => {
+  it('keeps tokens, keys and Upload Session URIs out of the log when a send fails', async () => {
     const scenario = await createScenario();
     scenario.telegram.failNextSend(LEAKY_ERROR);
 
     await scenario.runOnce();
 
-    expect(scenario.telegram.messages).toHaveLength(1);
-    const report = scenario.telegram.messages[0]!.text;
-    expect(report).toContain('lỗi');
+    const log = scenario.logLines.join('\n');
+    expect(log).toContain('the run report was not sent');
+    expect(log).toContain('[REDACTED]');
+    for (const secret of LEAKED) expect(log).not.toContain(secret);
+  });
+
+  it('tells the operator about a failed step without leaking secrets, in Telegram or the database', async () => {
+    const scenario = await createScenario();
+    scenario.seedFixture();
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { error: LEAKY_ERROR });
+
+    await scenario.runOnce();
+
+    const report = scenario.telegram.messages.at(-1)!.text;
+    expect(report).toContain('FAILED_LLM');
     expect(report).toContain('api.telegram.org/bot[REDACTED]/sendMessage');
     for (const secret of LEAKED) expect(report).not.toContain(secret);
+    const stored = scenario.openDb().prepare(`SELECT v.error || ' ' || l.error FROM videos v, llm_calls l`).pluck().get() as string;
+    expect(stored).toContain('[REDACTED]');
+    for (const secret of LEAKED) expect(stored).not.toContain(secret);
   });
 
   it('redacts a secret whose env value carries stray whitespace, as configuration trims it', async () => {

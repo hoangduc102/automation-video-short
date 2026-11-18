@@ -1,11 +1,10 @@
-import { statSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
 import type { ApproverConfig } from '../config/config.ts';
 import type { Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { getVideo, scriptOf, setColumns } from '../db/videos.ts';
+import { getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { Logger } from '../logging/logger.ts';
-import { describeError } from '../logging/logger.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { TelegramClient } from '../ports/telegram.ts';
 import type { PrivacyStatus, UploadMetadata, YouTubeClient } from '../ports/youtube.ts';
@@ -68,6 +67,9 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
     setColumns(db, videoId, { upload_session_uri: sessionUri });
     const status = await youtube.uploadBytes(sessionUri, file, 0, size);
     if (status.kind !== 'complete') throw new Error(`upload did not complete (${status.kind})`);
+    // The video exists on YouTube from here on: record it before anything else can fail,
+    // so a later Retry never uploads a second copy (ADR-0005).
+    setColumns(db, videoId, { youtube_video_id: status.youtubeVideoId });
 
     const readBack = await youtube.getVideo(status.youtubeVideoId);
     if (readBack === null) throw new Error(`uploaded video ${status.youtubeVideoId} cannot be read back`);
@@ -77,12 +79,14 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
 
     const now = clock.now().toISOString();
     writeTransaction(db, () => {
-      setColumns(db, videoId, { youtube_video_id: status.youtubeVideoId, published_at: now });
+      setColumns(db, videoId, { published_at: now });
       if (!transitionVideoState(db, clock, { videoId, from: 'UPLOADING', to: 'PUBLISHED' })) {
         throw new Error(`Video ${videoId} left UPLOADING during the upload`);
       }
       db.prepare(`UPDATE topics SET status = 'used', used_at = ? WHERE id = ?`).run(now, video.topic_id);
     });
+    // Work files go once the video reaches a Terminal State, after the CAS (ADR-0002).
+    rmSync(pendingPaths(config.dataDir, videoId).dir, { recursive: true, force: true });
     const link = `https://youtu.be/${status.youtubeVideoId}`;
     await telegram.sendMessage({
       chatId: config.telegram.chatId,
@@ -92,7 +96,7 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
     log.error(`upload of ${videoId} failed`, error);
     const parked = writeTransaction(db, () => {
       if (!transitionVideoState(db, clock, { videoId, from: 'UPLOADING', to: 'FAILED_UPLOAD' })) return false;
-      setColumns(db, videoId, { error: log.redact(describeError(error)).slice(0, 2000) });
+      recordVideoError(db, log, videoId, error);
       return true;
     });
     if (parked) {
