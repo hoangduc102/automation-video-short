@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SystemProbe } from '../ports/system-probe.ts';
 import { EnvReader, type Env } from './env-reader.ts';
@@ -64,6 +65,11 @@ export interface PipelineConfig extends CommonConfig {
     chromiumFlags: string[];
     ffmpeg: string;
     ffprobe: string;
+    /**
+     * REMOTION_BUNDLE_DIR: the Remotion bundle built once with the image (plan §9). Unset on
+     * Windows, where the Renderer bundles the project once per process.
+     */
+    remotionBundle?: string;
   };
 }
 
@@ -214,10 +220,15 @@ function readBinaries(reader: EnvReader, probe: SystemProbe): PipelineConfig['bi
         : `Browser not found at "${configuredBrowser}"; fix CHROMIUM_EXECUTABLE_PATH`,
     );
   }
+  const remotionBundle = reader.raw('REMOTION_BUNDLE_DIR');
+  if (remotionBundle !== undefined && !existsSync(join(remotionBundle, 'index.html'))) {
+    reader.addIssue(`Remotion bundle not found in "${remotionBundle}"; rebuild the image or fix REMOTION_BUNDLE_DIR`);
+  }
   return {
     browserPath: browserPath ?? '',
     chromiumFlags: (reader.raw('CHROMIUM_FLAGS') ?? '').split(/\s+/).filter(Boolean),
     ffmpeg,
     ffprobe,
+    ...(remotionBundle === undefined ? {} : { remotionBundle: resolve(remotionBundle) }),
   };
 }

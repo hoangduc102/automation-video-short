@@ -1,9 +1,11 @@
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundle } from '@remotion/bundler';
 import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
 import type { Script } from '../domain/script.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { RenderRequest, RenderResult, Renderer } from '../ports/media.ts';
+import { CHROME_HEADLESS_SHELL_FILE } from './system.ts';
 import { SKELETON_COMPOSITION_ID, type SkeletonProps } from '../../remotion/SkeletonScene.tsx';
 
 const ENTRY_POINT = fileURLToPath(new URL('../../remotion/index.ts', import.meta.url));
@@ -19,13 +21,20 @@ export interface RemotionRendererOptions {
   browserExecutable: string;
   /** CHROMIUM_FLAGS, e.g. `--no-sandbox --disable-gpu` in Docker (ADR-0008). */
   chromiumFlags: readonly string[];
+  /** A bundle made by `bundleRemotionProject` (the image's, plan §9); otherwise bundled here. */
+  bundleDir?: string;
   clock: Clock;
 }
 
+/** Bundles the Remotion project into `outDir`, once per image build (plan §9). */
+export async function bundleRemotionProject(outDir: string): Promise<string> {
+  return bundle({ entryPoint: ENTRY_POINT, outDir });
+}
+
 /**
- * Renders the walking-skeleton composition with Remotion: the project is bundled once per
- * process and reused, concurrency is 1, and the per-video timeout cancels the render, which
- * closes the browser (plan §9, §10.2). The output is a silent H.264 file; the Encoder adds
+ * Renders the walking-skeleton composition with Remotion: the image's prebuilt bundle is
+ * used when given, otherwise the project is bundled once per process and reused.
+ * Concurrency is 1, and the per-video timeout cancels the render, which closes the browser (plan §9, §10.2). The output is a silent H.264 file; the Encoder adds
  * the narration.
  */
 export class RemotionRenderer implements Renderer {
@@ -39,10 +48,14 @@ export class RemotionRenderer implements Renderer {
   async render(request: RenderRequest): Promise<RenderResult> {
     const started = this.#options.clock.now().getTime();
     // Bundle once and reuse; a failed bundle is forgotten so the next render tries again.
-    this.#serveUrl ??= bundle({ entryPoint: ENTRY_POINT }).catch((error: unknown) => {
-      this.#serveUrl = undefined;
-      throw error;
-    });
+    const { bundleDir } = this.#options;
+    this.#serveUrl ??=
+      bundleDir !== undefined
+        ? Promise.resolve(bundleDir)
+        : bundle({ entryPoint: ENTRY_POINT }).catch((error: unknown) => {
+            this.#serveUrl = undefined;
+            throw error;
+          });
     const serveUrl = await this.#serveUrl;
     const inputProps = skeletonProps(request);
     const { cancelSignal, cancel } = makeCancelSignal();
@@ -52,6 +65,7 @@ export class RemotionRenderer implements Renderer {
         serveUrl,
         inputProps,
         browserExecutable: this.#options.browserExecutable,
+        chromeMode: chromeModeFor(this.#options.browserExecutable),
         chromiumOptions: { flags: chromiumFlagsRecord(this.#options.chromiumFlags) },
       };
       const composition = await selectComposition({ ...common, id: SKELETON_COMPOSITION_ID });
@@ -82,6 +96,16 @@ function skeletonProps(request: RenderRequest): SkeletonProps {
     headlines: script.scenes.map((scene) => scene.headline),
     durationInFrames: Math.max(1, Math.ceil((timings.durationMs / 1000) * FPS)),
   };
+}
+
+/**
+ * Remotion's default mode targets Chrome Headless Shell (the managed browser on Windows) and
+ * launches it with `--headless=old`. Any other browser, such as the image's full
+ * `/usr/bin/chromium` (ADR-0008), runs in Chrome's new headless mode, the one Chrome
+ * supports for full builds; the P1 smoke test renders in this mode.
+ */
+function chromeModeFor(browserExecutable: string): 'headless-shell' | 'chrome-for-testing' {
+  return CHROME_HEADLESS_SHELL_FILE.test(basename(browserExecutable)) ? 'headless-shell' : 'chrome-for-testing';
 }
 
 /** `--no-sandbox --disable-gpu` → `{ 'no-sandbox': true, 'disable-gpu': true }`. */

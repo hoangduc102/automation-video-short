@@ -42,9 +42,12 @@ export class NodeSystemProbe implements SystemProbe {
   findBrowser(configuredPath: string | undefined): string | null {
     if (configuredPath !== undefined) return existsSync(configuredPath) ? configuredPath : null;
     const root = join(this.#projectRoot, 'node_modules', '.remotion', 'chrome-headless-shell');
-    return findFile(root, /^chrome-headless-shell(\.exe)?$/, 4);
+    return findFile(root, CHROME_HEADLESS_SHELL_FILE, 4);
   }
 }
+
+/** File name of Remotion's managed Chrome Headless Shell binary. */
+export const CHROME_HEADLESS_SHELL_FILE = /^chrome-headless-shell(\.exe)?$/i;
 
 function findFile(directory: string, name: RegExp, depth: number): string | null {
   if (depth < 0 || !existsSync(directory)) return null;

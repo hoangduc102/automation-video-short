@@ -1,4 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -6,20 +8,21 @@ import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
 import { DryRunYouTubeClient } from '../adapters/dev/dry-run-youtube.ts';
 import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
-import { RemotionRenderer } from '../adapters/remotion-renderer.ts';
+import { bundleRemotionProject, RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
 import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
 import { runApprover } from '../approver/approver.ts';
-import { readDataDir } from '../config/config.ts';
+import { readDataDir, type PipelineConfig } from '../config/config.ts';
 import { EnvReader, type Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase } from '../db/database.ts';
 import { seedFixtureTopic } from '../dev/seed.ts';
+import { runSmoke } from '../dev/smoke.ts';
 import type { LogSink } from '../logging/logger.ts';
-import { runOnce } from '../pipeline/run-once.ts';
+import { runOnce, type WorkPorts } from '../pipeline/run-once.ts';
 
 /** This file lives at `<project>/src/cli/bin.ts`. */
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const COMMANDS = ['run-once', 'approver', 'seed-fixture', 'ensure-browser'] as const;
+const COMMANDS = ['run-once', 'approver', 'seed-fixture', 'ensure-browser', 'smoke', 'bundle-remotion'] as const;
 type Command = (typeof COMMANDS)[number];
 const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>`;
 const EX_USAGE = 64;
@@ -35,12 +38,17 @@ async function main(argv: string[]): Promise<number> {
   // Task Scheduler task without a "Start in" folder (cwd C:\Windows\System32) still works.
   const envFile = process.env.ENV_FILE === undefined ? undefined : resolve(process.env.ENV_FILE);
   process.chdir(PROJECT_ROOT);
+  // Neither reads the env file: the smoke run has no secrets and its own data directory, and
+  // the image build bundles Remotion before any .env could exist.
+  const cmd = command as Command;
+  if (cmd === 'smoke') return smoke();
+  if (cmd === 'bundle-remotion') return bundleRemotion();
   const env = loadEnv(envFile ?? resolve('.env'));
   const dataDir = readDataDir(env);
   // Trimmed exactly as configuration validation reads it.
   const telegram = new GrammyTelegramClient(new EnvReader(env).raw('TELEGRAM_BOT_TOKEN') ?? '');
 
-  switch (command as Command) {
+  switch (cmd) {
     case 'ensure-browser': {
       // Downloads Remotion's managed Chrome Headless Shell into node_modules/.remotion (ADR-0008).
       const { ensureBrowser } = await import('@remotion/renderer');
@@ -63,18 +71,7 @@ async function main(argv: string[]): Promise<number> {
       const outcome = await runOnce({
         env,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
-        // Walking skeleton (ticket 02): canned LLM and silent TTS; render and encode are real.
-        workPorts: (config) => ({
-          llm: new CannedLlmClient(),
-          tts: new SilentTtsProvider(),
-          renderer: new RemotionRenderer({
-            browserExecutable: config.binaries.browserPath,
-            chromiumFlags: config.binaries.chromiumFlags,
-            clock: systemClock,
-          }),
-          encoder: new FfmpegEncoder(config.binaries.ffmpeg),
-          mediaProbe: new FfprobeMediaProbe(config.binaries.ffprobe),
-        }),
+        workPorts: walkingSkeletonWorkPorts,
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
       });
       return outcome.exitCode;
@@ -91,6 +88,69 @@ async function main(argv: string[]): Promise<number> {
       });
     }
   }
+}
+
+/** Walking skeleton (ticket 02): canned LLM and silent TTS; render and encode are real. */
+function walkingSkeletonWorkPorts(config: PipelineConfig): WorkPorts {
+  return {
+    llm: new CannedLlmClient(),
+    tts: new SilentTtsProvider(),
+    renderer: new RemotionRenderer({
+      browserExecutable: config.binaries.browserPath,
+      chromiumFlags: config.binaries.chromiumFlags,
+      ...(config.binaries.remotionBundle === undefined ? {} : { bundleDir: config.binaries.remotionBundle }),
+      clock: systemClock,
+    }),
+    encoder: new FfmpegEncoder(config.binaries.ffmpeg),
+    mediaProbe: new FfprobeMediaProbe(config.binaries.ffprobe),
+  };
+}
+
+/**
+ * Prerequisite P1 (ticket 03): the walking skeleton on mock data in a fresh temporary data
+ * directory, rendering one scene with the real Remotion, browser and FFmpeg. Prints the
+ * result as one JSON line; exit 0 only when the video reached Gate 2 with its final file.
+ */
+async function smoke(): Promise<number> {
+  const dataDir = mkdtempSync(join(tmpdir(), 'shorts-smoke-'));
+  process.stderr.write(`smoke: data directory ${dataDir}\n`);
+  try {
+    const result = await runSmoke({
+      dataDir,
+      runLockPort: await freeLoopbackPort(),
+      hostEnv: process.env,
+      ports: { clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
+      workPorts: walkingSkeletonWorkPorts,
+      logSink: { write: (line) => process.stderr.write(`${line}\n`) },
+    });
+    process.stdout.write(`smoke: ok ${JSON.stringify({ platform: `${process.platform}-${process.arch}`, node: process.version, ...result })}\n`);
+    return 0;
+  } catch (error) {
+    process.stderr.write(`smoke: FAILED: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+}
+
+/** Image build step (plan §9): bundles the Remotion project into REMOTION_BUNDLE_DIR. */
+async function bundleRemotion(): Promise<number> {
+  const outDir = process.env.REMOTION_BUNDLE_DIR?.trim();
+  if (!outDir) {
+    process.stderr.write('bundle-remotion: set REMOTION_BUNDLE_DIR to the output directory\n');
+    return EX_USAGE;
+  }
+  process.stdout.write(`bundle-remotion: ${await bundleRemotionProject(resolve(outDir))}\n`);
+  return 0;
+}
+
+function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen({ host: '127.0.0.1', port: 0 }, () => {
+      const address = server.address();
+      server.close(() => (typeof address === 'object' && address !== null ? resolvePort(address.port) : reject(new Error('no port'))));
+    });
+  });
 }
 
 /**

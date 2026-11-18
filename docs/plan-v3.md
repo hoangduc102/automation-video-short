@@ -659,6 +659,7 @@ Ghi kết quả và ngày kiểm tra cho từng mục:
   - Groq (`openai/gpt-oss-120b` và `20b`, xem `docs/research/groq-limits.md`): 30 RPM, 1.000 RPD, 8.000 TPM (nút thắt cổ chai chính, cần kiểm tra header `x-ratelimit-remaining-tokens`), 200.000 TPD. Cả hai model đều là Production, hỗ trợ strict JSON Schema (`strict: true`) qua constrained decoding, không có lịch deprecation.
   - Gemini API (`gemini-3.5-flash-lite`, xem `docs/research/gemini-provider2.md` và ADR-0003): GA, hỗ trợ strict schema qua `responseJsonSchema` + constrained decoding; rate limits được quản lý động theo project tại `aistudio.google.com/rate-limit`.
 - [ ] Vùng giao diện Shorts che khung hình trên điện thoại thật
+- [ ] Smoke test arm64 trên Oracle A1 (điều kiện tiên quyết P1, mục 13; lệnh `deploy/smoke-arm64.sh`, xem `deploy/README.md`): ghi ngày, phiên bản Node và dòng `smoke: ok` hoặc lỗi
 - [ ] Thời gian render và RAM đỉnh thực tế (đo ở điều kiện tiên quyết P2, mục 13)
 - [x] Ngưỡng nghiệm thu bằng số đã chốt (12.2 và 12.3) (chốt ngày `2026-11-17`, commit `8e10771`, xem ADR-0011):
   - Cổng MVP (§12.2, sau 10 video qua Cổng 2): `first_pass_rate >= 60%` (mẫu số tính cả `SCRIPT_REJECTED` và `EXPIRED`), `avg(edit_ratio) < 30%`, số liệu sai lọt Cổng 1 khi audit: 0, tỷ lệ lỗi kỹ thuật < 10%, chi phí API trung bình < $0.05/video, 0 video bị che chữ; render A1 trung vị < 12 phút (đo video 55s ở Giai đoạn 0).

@@ -71,6 +71,18 @@ describe('configuration validation', () => {
     expect(scenario.logLines.join('\n')).toMatch(/Browser not found.*CHROMIUM_EXECUTABLE_PATH/);
   });
 
+  it('fails fast when REMOTION_BUNDLE_DIR holds no Remotion bundle', async () => {
+    const scenario = await createScenario();
+    const empty = join(scenario.dataDir, 'no-bundle-here');
+    mkdirSync(empty);
+    scenario.env.REMOTION_BUNDLE_DIR = empty;
+
+    const outcome = await scenario.runOnce();
+
+    expect(outcome.exitCode).toBe(ExitCode.CONFIG_INVALID);
+    expect(scenario.logLines.join('\n')).toMatch(/Remotion bundle not found.*REMOTION_BUNDLE_DIR/);
+  });
+
   it.each([
     ['YT_EXPECTED_CHANNEL_ID is missing', { YT_EXPECTED_CHANNEL_ID: '' }, /YT_EXPECTED_CHANNEL_ID is required/],
     [

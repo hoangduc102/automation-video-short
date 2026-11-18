@@ -1,2 +1,4 @@
 # Shell scripts must keep LF endings or bash fails on Windows checkouts (core.autocrlf).
 *.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf

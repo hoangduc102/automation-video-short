@@ -9,6 +9,7 @@
     "approver": "tsx src/cli/bin.ts approver",
     "dev:seed": "tsx src/cli/bin.ts seed-fixture",
     "browser:ensure": "tsx src/cli/bin.ts ensure-browser",
+    "smoke": "tsx src/cli/bin.ts smoke",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -22,13 +23,13 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "remotion": "4.0.544",
+    "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.19.2",
     "@types/react": "19.3.0",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }
