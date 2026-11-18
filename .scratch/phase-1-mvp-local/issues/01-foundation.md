@@ -89,6 +89,8 @@
 - `ENV_FILE` (default `./.env`) is a new variable, not in plan §15 or `.env.example`.
 - `SystemProbe` gained `canRunExecutable` and `findBrowser`; the spec lists free RAM and free disk only.
 
+**Update 2026-11-18 (commit 44395f6):** 9 of the 10 review findings are fixed. Five new tests were added (58/58 pass), and an `openDatabase()` handle leak found along the way is fixed too. Still open: the browser lookup mirrors Remotion's internal `node_modules/.remotion` layout; replace it with Remotion's API in ticket 02/11.
+
 **Operator steps**
 
 - Make FFmpeg and FFprobe runnable: on PATH, or via `FFMPEG_PATH` / `FFPROBE_PATH`. They were not found on this machine.
