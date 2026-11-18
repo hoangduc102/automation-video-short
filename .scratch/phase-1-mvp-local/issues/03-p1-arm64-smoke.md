@@ -55,4 +55,5 @@
 
 - Render times under QEMU mean nothing; only A1 numbers count (P2).
 - Three attached runs of the Node 26 smoke on Docker Desktop lost the connection mid-render (`error waiting for container: unexpected EOF`). Once, the Docker Desktop engine itself went down. The detached run passed with `OOMKilled=false`. This looks like a Docker Desktop and QEMU problem on this machine, not the image. Watch for it on A1.
+- 2026-11-18, interim run on `VM.Standard.A2.Flex` (native arm64, Ubuntu 24.04.5): `deploy/smoke-arm64.sh` and `deploy/smoke-arm64.sh 26` both printed `smoke: ok` (Node 24.22.3 and 26.13.1, `renderSeconds` 63). Recorded in plan §16. The operator has no A1 instance yet; P1 stays open until the run is repeated on A1, unless the operator decides A2 counts.
 - ADR-0008 §4 asks for `* text=auto eol=lf` in `.gitattributes`. The file still covers only `*.sh`, plus `Dockerfile` and `.dockerignore` added here. The global rule is left for a separate change.
