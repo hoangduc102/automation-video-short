@@ -8,25 +8,23 @@ import {
 import type { Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase } from '../db/database.ts';
 import { createLogger, describeError, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
-import type { Clock } from '../ports/clock.ts';
-import type { RandomSource } from '../ports/random.ts';
-import type { SystemProbe } from '../ports/system-probe.ts';
 import type { TelegramClient } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
+import { admitVideo } from './admission.ts';
+import type { CorePorts, PipelineContext, WorkPorts } from './context.ts';
+import { nextVideoToProduce, produceVideo } from './production.ts';
+import { RunReport } from './run-report.ts';
 import { acquireRunLock } from './run-lock.ts';
+import { resendUnsentGate1, scriptVideo } from './scripting.ts';
 
-/** External systems `run-once` talks to; later tickets add LLM, TTS, Renderer and Encoder. */
-export interface PipelinePorts {
-  telegram: TelegramClient;
-  clock: Clock;
-  random: RandomSource;
-  systemProbe: SystemProbe;
-}
+export type { CorePorts, PipelinePorts, WorkPorts } from './context.ts';
 
 export interface PipelineDeps {
   env: Env;
-  ports: PipelinePorts;
+  ports: CorePorts;
+  /** Builds the working ports once the configuration is valid (tests return fakes). */
+  workPorts: (config: PipelineConfig) => WorkPorts;
   logSink: LogSink;
 }
 
@@ -36,12 +34,14 @@ export interface RunOutcome {
 
 /**
  * One `pipeline` run, in the order of the spec: Run Lock → migrations → configuration →
- * (recovery, sweeps and one unit of work arrive in later tickets) → run report → exit.
+ * resend Gate 1 messages never sent → at most one unit of work (produce one approved video
+ * first, otherwise admit and script one new video) → run report → exit. Startup recovery,
+ * sweeps and health checks arrive in later tickets.
  */
 export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
   const { env, ports } = deps;
   const log = createLogger({ sink: deps.logSink, clock: ports.clock, secrets: secretsFromEnv(env) });
-  const startedAt = ports.clock.now();
+  const report = new RunReport(ports.clock);
 
   let lockPort: number;
   try {
@@ -72,12 +72,10 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
       } catch (error) {
         return { exitCode: exitOnConfigError(log, error) };
       }
-      const seconds = (ports.clock.now().getTime() - startedAt.getTime()) / 1000;
-      await ports.telegram.sendMessage({
-        chatId: config.telegram.chatId,
-        text: `<b>run-once</b> · không có việc\nThời gian chạy: ${seconds.toFixed(1)}s`,
-      });
-      log.info('run-once finished: no work');
+      const ctx: PipelineContext = { db, config, ports: { ...ports, ...deps.workPorts(config) }, log, report };
+      await doOneUnitOfWork(ctx);
+      await ports.telegram.sendMessage({ chatId: config.telegram.chatId, text: report.format() });
+      log.info('run-once finished');
       return { exitCode: ExitCode.OK };
     } finally {
       db.close();
@@ -91,6 +89,16 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
   } finally {
     await lock.release();
   }
+}
+
+async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
+  await resendUnsentGate1(ctx);
+  const approved = nextVideoToProduce(ctx);
+  if (approved !== undefined) return produceVideo(ctx, approved);
+  const admitted = await ctx.report.step('admission', () =>
+    admitVideo(ctx.db, ctx.ports.clock, ctx.ports.random, { durationBuckets: ctx.config.ops.durationBuckets }),
+  );
+  if (admitted !== null) await scriptVideo(ctx, admitted.videoId);
 }
 
 /** Best effort: the failure is already logged, and Telegram may be what failed. */

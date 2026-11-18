@@ -2,22 +2,31 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
+import { DryRunYouTubeClient } from '../adapters/dev/dry-run-youtube.ts';
+import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
+import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
+import { RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
-import { BotApiTelegramClient } from '../adapters/telegram-bot-api.ts';
+import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
 import { runApprover } from '../approver/approver.ts';
 import { readDataDir } from '../config/config.ts';
 import { EnvReader, type Env } from '../config/env-reader.ts';
+import { databaseFile, openDatabase } from '../db/database.ts';
+import { seedFixtureTopic } from '../dev/seed.ts';
 import type { LogSink } from '../logging/logger.ts';
 import { runOnce } from '../pipeline/run-once.ts';
 
 /** This file lives at `<project>/src/cli/bin.ts`. */
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const USAGE = 'Usage: bin.ts <run-once | approver>';
+const COMMANDS = ['run-once', 'approver', 'seed-fixture', 'ensure-browser'] as const;
+type Command = (typeof COMMANDS)[number];
+const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>`;
 const EX_USAGE = 64;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
-  if (rest.length > 0 || (command !== 'run-once' && command !== 'approver')) {
+  if (rest.length > 0 || !COMMANDS.includes(command as Command)) {
     process.stderr.write(`${USAGE}\n`);
     return EX_USAGE;
   }
@@ -27,26 +36,61 @@ async function main(argv: string[]): Promise<number> {
   const envFile = process.env.ENV_FILE === undefined ? undefined : resolve(process.env.ENV_FILE);
   process.chdir(PROJECT_ROOT);
   const env = loadEnv(envFile ?? resolve('.env'));
-  const logSink = fileAndStderrSink(join(readDataDir(env), 'logs', `${command === 'run-once' ? 'pipeline' : 'approver'}.log`));
+  const dataDir = readDataDir(env);
+  // Trimmed exactly as configuration validation reads it.
+  const telegram = new GrammyTelegramClient(new EnvReader(env).raw('TELEGRAM_BOT_TOKEN') ?? '');
 
-  if (command === 'run-once') {
-    const outcome = await runOnce({
-      env,
-      ports: {
-        // Trimmed exactly as configuration validation reads it.
-        telegram: new BotApiTelegramClient(new EnvReader(env).raw('TELEGRAM_BOT_TOKEN') ?? ''),
-        clock: systemClock,
-        random: cryptoRandomSource,
-        systemProbe: new NodeSystemProbe(PROJECT_ROOT),
-      },
-      logSink,
-    });
-    return outcome.exitCode;
+  switch (command as Command) {
+    case 'ensure-browser': {
+      // Downloads Remotion's managed Chrome Headless Shell into node_modules/.remotion (ADR-0008).
+      const { ensureBrowser } = await import('@remotion/renderer');
+      const status = await ensureBrowser();
+      process.stdout.write(`browser: ${JSON.stringify(status)}\n`);
+      return 0;
+    }
+    case 'seed-fixture': {
+      // Stands in for `topics sync` (ticket 04) so the walking skeleton has a Topic.
+      const db = openDatabase(databaseFile(dataDir));
+      try {
+        const seeded = seedFixtureTopic(db, systemClock);
+        process.stdout.write(`fixture Topic ${seeded.topicId} with Source Snapshot ${seeded.snapshotId} is ready\n`);
+        return 0;
+      } finally {
+        db.close();
+      }
+    }
+    case 'run-once': {
+      const outcome = await runOnce({
+        env,
+        ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
+        // Walking skeleton (ticket 02): canned LLM and silent TTS; render and encode are real.
+        workPorts: (config) => ({
+          llm: new CannedLlmClient(),
+          tts: new SilentTtsProvider(),
+          renderer: new RemotionRenderer({
+            browserExecutable: config.binaries.browserPath,
+            chromiumFlags: config.binaries.chromiumFlags,
+            clock: systemClock,
+          }),
+          encoder: new FfmpegEncoder(config.binaries.ffmpeg),
+          mediaProbe: new FfprobeMediaProbe(config.binaries.ffprobe),
+        }),
+        logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
+      });
+      return outcome.exitCode;
+    }
+    case 'approver': {
+      const stop = new AbortController();
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) process.once(signal, () => stop.abort());
+      return runApprover({
+        env,
+        // Walking skeleton (ticket 02): uploads are a dry run that never contacts YouTube.
+        ports: { telegram, clock: systemClock, random: cryptoRandomSource, youtube: new DryRunYouTubeClient() },
+        logSink: fileAndStderrSink(join(dataDir, 'logs', 'approver.log')),
+        signal: stop.signal,
+      });
+    }
   }
-
-  const stop = new AbortController();
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) process.once(signal, () => stop.abort());
-  return runApprover({ env, ports: { clock: systemClock }, logSink, signal: stop.signal });
 }
 
 /**

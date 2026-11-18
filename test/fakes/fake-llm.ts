@@ -21,6 +21,11 @@ export class FakeLlmClient implements LlmClient {
   /** Models reported as not listed / failing by healthCheck. */
   readonly unhealthyModels = new Set<string>();
 
+  /** Drops every scripted answer. */
+  reset(): void {
+    this.#queues.clear();
+  }
+
   respond(purpose: LlmRequest<unknown>['purpose'], ...answers: Scripted[]): void {
     this.#queues.set(purpose, [...(this.#queues.get(purpose) ?? []), ...answers]);
   }

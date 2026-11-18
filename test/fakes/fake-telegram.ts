@@ -18,12 +18,26 @@ export class FakeTelegramClient implements TelegramClient {
   #nextMessageId = 1000;
   #sendError: Error | null = null;
   #gate: Promise<void> | null = null;
+  #failPattern: RegExp | null = null;
+  readonly #ids = new WeakMap<object, number>();
   /** sendMessage calls currently waiting on `holdSends`. */
   heldSends = 0;
 
   /** The next sendMessage call rejects with `error`. */
   failNextSend(error: Error): void {
     this.#sendError = error;
+  }
+
+  /** Every sendMessage/sendVideo whose text or caption matches `pattern` fails; null stops it. */
+  failSendsMatching(pattern: RegExp | null): void {
+    this.#failPattern = pattern;
+  }
+
+  /** The message ID this fake returned for a recorded request. */
+  sentMessageIdOf(request: SendMessageRequest | SendVideoRequest): number {
+    const id = this.#ids.get(request);
+    if (id === undefined) throw new Error('request was not sent through this fake');
+    return id;
   }
 
   /** sendMessage calls wait until the returned release function is called. */
@@ -51,13 +65,21 @@ export class FakeTelegramClient implements TelegramClient {
       this.#sendError = null;
       throw error;
     }
+    if (this.#failPattern?.test(request.text)) throw new Error('scripted Telegram failure');
     this.messages.push(request);
-    return { messageId: this.#nextMessageId++ };
+    return this.#record(request);
   }
 
   async sendVideo(request: SendVideoRequest): Promise<SentMessage> {
+    if (this.#failPattern?.test(request.caption ?? '')) throw new Error('scripted Telegram failure');
     this.videos.push(request);
-    return { messageId: this.#nextMessageId++ };
+    return this.#record(request);
+  }
+
+  #record(request: object): SentMessage {
+    const messageId = this.#nextMessageId++;
+    this.#ids.set(request, messageId);
+    return { messageId };
   }
 
   async editReplyMarkup(request: EditReplyMarkupRequest): Promise<void> {

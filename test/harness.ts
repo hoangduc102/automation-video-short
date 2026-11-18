@@ -4,11 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach } from 'vitest';
+import { openApprover, type Approver } from '../src/approver/approver.ts';
+import { openDatabase } from '../src/db/database.ts';
+import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
+import { seedFixtureTopic } from '../src/dev/seed.ts';
 import { runOnce, type RunOutcome } from '../src/pipeline/run-once.ts';
+import type { InlineButton, TelegramUpdate } from '../src/ports/telegram.ts';
 import { FakeClock } from './fakes/fake-clock.ts';
+import { FakeLlmClient } from './fakes/fake-llm.ts';
+import { FakeEncoder, FakeMediaProbe, FakeRenderer } from './fakes/fake-media.ts';
 import { FakeRandomSource } from './fakes/fake-random.ts';
 import { FakeSystemProbe } from './fakes/fake-system-probe.ts';
 import { FakeTelegramClient } from './fakes/fake-telegram.ts';
+import { FakeTtsProvider } from './fakes/fake-tts.ts';
+import { FakeYouTubeClient } from './fakes/fake-youtube.ts';
 
 export const TEST_SECRETS = {
   GROQ_API_KEY: 'gsk_testGroqKey0123456789abcdefghijklmnop',
@@ -17,6 +26,8 @@ export const TEST_SECRETS = {
   TELEGRAM_BOT_TOKEN: '7123456789:AAFakeBotTokenForTests_0123456789abcd',
   YT_API_KEY: 'AIzaTestYouTubeKey0123456789abcdefghij',
 } as const;
+
+export const OPERATOR = { chatId: '111222333', userId: '111222333' } as const;
 
 /** A complete, valid environment; tests override or delete single keys. */
 export function validEnv(dataDir: string, runLockPort: number): Record<string, string | undefined> {
@@ -29,8 +40,8 @@ export function validEnv(dataDir: string, runLockPort: number): Record<string, s
     AZURE_SPEECH_REGION: 'eastus',
     AZURE_VOICE: 'en-US-AndrewNeural',
     TTS_RATE: '+8%',
-    TELEGRAM_CHAT_ID: '111222333',
-    TELEGRAM_ALLOWED_USER_IDS: '111222333',
+    TELEGRAM_CHAT_ID: OPERATOR.chatId,
+    TELEGRAM_ALLOWED_USER_IDS: OPERATOR.userId,
     YT_EXPECTED_CHANNEL_ID: 'UCproductionChannel000001',
     YT_TEST_EXPECTED_CHANNEL_ID: 'UCtestChannel00000000001',
     SYNTHETIC_MEDIA_FLAG: 'true',
@@ -67,17 +78,34 @@ export interface Scenario {
   clock: FakeClock;
   random: FakeRandomSource;
   systemProbe: FakeSystemProbe;
+  llm: FakeLlmClient;
+  tts: FakeTtsProvider;
+  renderer: FakeRenderer;
+  encoder: FakeEncoder;
+  mediaProbe: FakeMediaProbe;
+  youtube: FakeYouTubeClient;
   logLines: string[];
   runOnce(): Promise<RunOutcome>;
+  /** Feeds one Telegram update to the approver, as its long-polling loop would. */
+  handleUpdate(update: TelegramUpdate): Promise<void>;
+  /** Presses an inline button as the operator (or as `from` / in `chat` when given). */
+  press(button: InlineButton, as?: { userId?: string; chatId?: string }): Promise<void>;
+  /** Seeds the fixture Topic and scripts the fake LLM to return its canned brief and script. */
+  seedFixture(): { topicId: number; snapshotId: number };
   /** Opens the scenario's real SQLite file for assertions on the resulting state. */
   openDb(): Database.Database;
+  /** Opens it for writing, to set up states the pipeline has not produced itself. */
+  openWritableDb(): Database.Database;
 }
 
 /** A fresh data directory with a real SQLite file and fakes for every external system. */
 export async function createScenario(): Promise<Scenario> {
   const dataDir = mkdtempSync(join(tmpdir(), 'shorts-scenario-'));
   const openConnections: Database.Database[] = [];
+  let approver: Approver | undefined;
+  let nextUpdateId = 1;
   cleanups.push(() => {
+    approver?.close();
     for (const db of openConnections) db.close();
     rmSync(dataDir, { recursive: true, force: true });
   });
@@ -89,6 +117,12 @@ export async function createScenario(): Promise<Scenario> {
     clock: new FakeClock(),
     random: new FakeRandomSource(7),
     systemProbe: new FakeSystemProbe(),
+    llm: new FakeLlmClient(),
+    tts: new FakeTtsProvider(),
+    renderer: new FakeRenderer(),
+    encoder: new FakeEncoder(),
+    mediaProbe: new FakeMediaProbe(),
+    youtube: new FakeYouTubeClient(),
     logLines: [],
     runOnce: () =>
       runOnce({
@@ -99,13 +133,73 @@ export async function createScenario(): Promise<Scenario> {
           random: scenario.random,
           systemProbe: scenario.systemProbe,
         },
+        workPorts: () => ({
+          llm: scenario.llm,
+          tts: scenario.tts,
+          renderer: scenario.renderer,
+          encoder: scenario.encoder,
+          mediaProbe: scenario.mediaProbe,
+        }),
         logSink: { write: (line) => scenario.logLines.push(line) },
       }),
+    handleUpdate: (update) => {
+      approver ??= openApprover({
+        env: scenario.env,
+        ports: {
+          telegram: scenario.telegram,
+          clock: scenario.clock,
+          random: scenario.random,
+          youtube: scenario.youtube,
+        },
+        logSink: { write: (line) => scenario.logLines.push(line) },
+      });
+      return approver.handleUpdate(update);
+    },
+    press: (button, as = {}) =>
+      scenario.handleUpdate({
+        updateId: nextUpdateId++,
+        kind: 'callback_query',
+        callbackQueryId: `cq${nextUpdateId}`,
+        from: { id: as.userId ?? OPERATOR.userId },
+        chat: { id: as.chatId ?? OPERATOR.chatId },
+        messageId: 1,
+        data: button.callbackData,
+      }),
+    seedFixture: () => {
+      const db = openDatabase(join(dataDir, 'system.db'));
+      try {
+        const seeded = seedFixtureTopic(db, scenario.clock);
+        scenario.llm.respond('brief', { output: cannedBrief() });
+        scenario.llm.respond('script', { output: cannedScript(seeded.snapshotId, 25) });
+        return seeded;
+      } finally {
+        db.close();
+      }
+    },
     openDb: () => {
       const db = new Database(join(dataDir, 'system.db'), { readonly: true });
       openConnections.push(db);
       return db;
     },
+    openWritableDb: () => {
+      const db = openDatabase(join(dataDir, 'system.db'));
+      openConnections.push(db);
+      return db;
+    },
   };
   return scenario;
+}
+
+/** The inline buttons of a sent message, flattened, looked up by visible text. */
+export function buttonsOf(message: { replyMarkup?: { kind: string; rows?: InlineButton[][] } } | undefined) {
+  const rows = message?.replyMarkup?.kind === 'inline_keyboard' ? (message.replyMarkup.rows ?? []) : [];
+  const buttons = rows.flat();
+  return {
+    all: buttons,
+    named(text: RegExp): InlineButton {
+      const button = buttons.find((candidate) => text.test(candidate.text));
+      if (!button) throw new Error(`no button matching ${text}; have ${buttons.map((b) => b.text).join(', ')}`);
+      return button;
+    },
+  };
 }

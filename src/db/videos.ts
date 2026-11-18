@@ -1,0 +1,156 @@
+import type Database from 'better-sqlite3';
+import { generateCallbackNonce, generateVideoId } from '../domain/ids.ts';
+import type { Claim, Script } from '../domain/script.ts';
+import type { VideoState } from '../domain/video-states.ts';
+import type { Clock } from '../ports/clock.ts';
+import type { RandomSource } from '../ports/random.ts';
+import type { Db } from './database.ts';
+import { transitionVideoState } from './video-state-store.ts';
+import { writeTransaction } from './write-transaction.ts';
+
+/** The `videos` columns the walking skeleton reads. */
+export interface VideoRecord {
+  id: string;
+  topic_id: number;
+  state: VideoState;
+  target_seconds: number;
+  brief_json: string | null;
+  script_json: string | null;
+  llm_model: string | null;
+  tts_provider: string | null;
+  duration_ms: number | null;
+  file_bytes: number | null;
+  tg_message_id: number | null;
+  callback_nonce: string | null;
+  privacy_requested: string | null;
+}
+
+export function getVideo(db: Db, videoId: string): VideoRecord {
+  const video = db.prepare(`SELECT * FROM videos WHERE id = ?`).get(videoId) as VideoRecord | undefined;
+  if (!video) throw new Error(`Video ${videoId} not found`);
+  return video;
+}
+
+/** The Callback Nonce is the sole lookup key for a button press (ADR-0004). */
+export function findVideoByNonce(db: Db, nonce: string): VideoRecord | undefined {
+  return db.prepare(`SELECT * FROM videos WHERE callback_nonce = ?`).get(nonce) as VideoRecord | undefined;
+}
+
+export function scriptOf(video: VideoRecord): Script {
+  if (video.script_json === null) throw new Error(`Video ${video.id} has no script`);
+  return JSON.parse(video.script_json) as Script;
+}
+
+const ID_ATTEMPTS = 3;
+
+/**
+ * Inserts a `CREATED` video with a fresh Video ID, retrying the ID up to 3 times on a primary
+ * key collision (ADR-0004), and logs the creation in `state_log`. Call inside the admission
+ * transaction.
+ */
+export function insertCreatedVideo(
+  db: Db,
+  clock: Clock,
+  random: RandomSource,
+  video: { topicId: number; blockNo: number; targetSeconds: number },
+): string {
+  const at = clock.now().toISOString();
+  for (let attempt = 1; ; attempt++) {
+    const id = generateVideoId(random);
+    try {
+      db.prepare(
+        `INSERT INTO videos (id, topic_id, state, state_updated_at, block_no, target_seconds, created_at)
+         VALUES (?, ?, 'CREATED', ?, ?, ?, ?)`,
+      ).run(id, video.topicId, at, video.blockNo, video.targetSeconds, at);
+    } catch (error) {
+      if (isPrimaryKeyCollision(error) && attempt < ID_ATTEMPTS) continue;
+      throw error;
+    }
+    db.prepare(`INSERT INTO state_log (video_id, from_state, to_state, at) VALUES (?, NULL, 'CREATED', ?)`).run(id, at);
+    return id;
+  }
+}
+
+function isPrimaryKeyCollision(error: unknown): boolean {
+  return (error as { code?: string }).code === 'SQLITE_CONSTRAINT_PRIMARYKEY';
+}
+
+/** Replaces every claim of the video in the caller's transaction (ADR-0002). */
+export function replaceClaims(db: Db, videoId: string, claims: readonly Claim[]): void {
+  db.prepare(`DELETE FROM claims WHERE video_id = ?`).run(videoId);
+  const insert = db.prepare(
+    `INSERT INTO claims (video_id, id, type, text, value, unit, metric, period, snapshot_id, source_quote)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const claim of claims) {
+    insert.run(
+      videoId,
+      claim.id,
+      claim.type,
+      claim.text,
+      claim.value,
+      claim.unit,
+      claim.metric,
+      claim.period,
+      claim.snapshot_id,
+      claim.source_quote,
+    );
+  }
+}
+
+/**
+ * Moves a video into a review state with a fresh Callback Nonce, in one transaction, so a
+ * crash before the Gate message is sent leaves a review without `tg_message_id` (ADR-0001).
+ * Returns the nonce, or null when the CAS lost. The nonce rotates on every Gate send (ADR-0004).
+ */
+export function enterReview(
+  db: Db,
+  clock: Clock,
+  random: RandomSource,
+  transition: { videoId: string; from: VideoState; to: 'SCRIPT_REVIEW' | 'VIDEO_REVIEW' },
+): string | null {
+  return writeTransaction(db, () => {
+    if (!transitionVideoState(db, clock, transition)) return null;
+    return assignNonce(db, random, transition.videoId);
+  });
+}
+
+/** Gives a video already in review a new nonce (and forgets the old message) before a resend. */
+export function rotateNonce(db: Db, random: RandomSource, videoId: string): string {
+  return writeTransaction(db, () => assignNonce(db, random, videoId));
+}
+
+function assignNonce(db: Db, random: RandomSource, videoId: string): string {
+  for (let attempt = 1; ; attempt++) {
+    const nonce = generateCallbackNonce(random);
+    try {
+      db.prepare(`UPDATE videos SET callback_nonce = ?, tg_message_id = NULL WHERE id = ?`).run(nonce, videoId);
+      return nonce;
+    } catch (error) {
+      // The partial unique index on callback_nonce rejected a duplicate.
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE' && attempt < ID_ATTEMPTS) continue;
+      throw error;
+    }
+  }
+}
+
+export function setColumns(db: Db, videoId: string, columns: Record<string, string | number | null>): void {
+  const names = Object.keys(columns);
+  for (const name of names) if (!/^[a-z_]+$/.test(name)) throw new Error(`bad column ${name}`);
+  db.prepare(`UPDATE videos SET ${names.map((name) => `${name} = @${name}`).join(', ')} WHERE id = @id`).run({
+    ...columns,
+    id: videoId,
+  });
+}
+
+/**
+ * Topic consequence of FAILED_LLM (plan §10.1): back to ready with `fail_count + 1`, and
+ * blocked after the third failure.
+ */
+export function releaseTopicAfterLlmFailure(db: Database.Database, topicId: number): void {
+  db.prepare(
+    `UPDATE topics SET fail_count = fail_count + 1,
+       status = CASE WHEN fail_count + 1 >= 3 THEN 'blocked' ELSE 'ready' END
+     WHERE id = ?`,
+  ).run(topicId);
+}
