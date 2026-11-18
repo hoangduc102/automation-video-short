@@ -94,10 +94,15 @@ export class FakeYouTubeClient implements YouTubeClient {
   /** When true, videos.list does not see uploads yet (propagation delay). */
   hideUploadsFromReadBack = false;
 
+  /** Changes what videos.list reports, as if YouTube held other values than were sent. */
+  alterReadBack: ((video: VideoStatusSnippet) => VideoStatusSnippet) | null = null;
+
   async getVideo(youtubeVideoId: string): Promise<VideoStatusSnippet | null> {
     this.calls.push('videos.list');
     if (this.hideUploadsFromReadBack) return null;
-    return this.uploads.find((video) => video.youtubeVideoId === youtubeVideoId) ?? null;
+    const video = this.uploads.find((candidate) => candidate.youtubeVideoId === youtubeVideoId);
+    if (!video) return null;
+    return this.alterReadBack ? this.alterReadBack({ ...video }) : video;
   }
 
   #apply(sessionUri: string, status: UploadSessionStatus): UploadSessionStatus {

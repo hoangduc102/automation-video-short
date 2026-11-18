@@ -1,5 +1,5 @@
 import { rmSync, statSync } from 'node:fs';
-import type { ApproverConfig } from '../config/config.ts';
+import type { ApproverConfig, UploadTarget } from '../config/config.ts';
 import type { Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
 import { getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
@@ -18,6 +18,21 @@ import { buildDescription } from '../youtube/description.ts';
  */
 const CATEGORY_EDUCATION = '27';
 
+/**
+ * Channel guard (ADR-0013): before every `videos.insert`, the channel of the loaded token must
+ * be the configured one, so a test upload can never land on the Production Channel and vice
+ * versa. Fails closed.
+ */
+async function assertUploadChannel(youtube: YouTubeClient, target: UploadTarget): Promise<void> {
+  const actual = await youtube.getOwnChannelId();
+  if (actual !== target.expectedChannelId) {
+    const label = target.channel === 'test' ? 'Test Channel' : 'Production Channel';
+    throw new Error(
+      `channel guard: the token belongs to channel ${actual}, not the ${label} ${target.expectedChannelId}; upload stopped`,
+    );
+  }
+}
+
 export interface PublishDeps {
   db: Db;
   config: ApproverConfig;
@@ -32,8 +47,9 @@ export interface PublishDeps {
  * `UPLOADING`, explicit metadata, Upload Session URI persisted before the first byte, read
  * back, `youtube_video_id` recorded, Topic marked used, link sent.
  *
- * Walking-skeleton version: one attempt; any failure parks the video in `FAILED_UPLOAD`.
- * Resume, Channel Reconciliation, error classes and the channel guard arrive in tickets 15–16.
+ * The channel guard runs before the session is opened (ADR-0013); the read-back confirms
+ * `privacyStatus` and `publishAt`. One attempt: any failure parks the video in
+ * `FAILED_UPLOAD`. Resume, Channel Reconciliation and error classes arrive with ticket 16.
  */
 export async function publishVideo(deps: PublishDeps, videoId: string): Promise<void> {
   const { db, clock, telegram, youtube, config, log } = deps;
@@ -56,16 +72,23 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
       )
       .pluck()
       .all(videoId) as string[];
+    const privacyStatus = (video.privacy_requested ?? 'private') as PrivacyStatus;
+    // YouTube schedules only private videos (plan §10.3).
+    if (video.publish_at !== null && privacyStatus !== 'private') {
+      throw new Error(`video ${videoId} is scheduled for ${video.publish_at} but requested ${privacyStatus}`);
+    }
     const metadata: UploadMetadata = {
       title: script.title,
       description: buildDescription({ body: script.description, sourceUrls, videoId }),
       tags: script.tags,
       categoryId: CATEGORY_EDUCATION,
-      privacyStatus: (video.privacy_requested ?? 'private') as PrivacyStatus,
+      privacyStatus,
+      ...(video.publish_at === null ? {} : { publishAt: video.publish_at }),
       selfDeclaredMadeForKids: false,
       containsSyntheticMedia: config.youtube.syntheticMediaFlag,
     };
 
+    await assertUploadChannel(youtube, config.youtube.uploadTarget);
     const { sessionUri } = await youtube.createUploadSession(metadata, size);
     setColumns(db, videoId, { upload_session_uri: sessionUri });
     const status = await youtube.uploadBytes(sessionUri, file, 0, size);
@@ -78,6 +101,9 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
     if (readBack === null) throw new Error(`uploaded video ${status.youtubeVideoId} cannot be read back`);
     if (readBack.privacyStatus !== metadata.privacyStatus) {
       throw new Error(`YouTube holds privacyStatus ${readBack.privacyStatus}, not ${metadata.privacyStatus}`);
+    }
+    if (!sameInstant(readBack.publishAt, metadata.publishAt)) {
+      throw new Error(`YouTube holds publishAt ${readBack.publishAt ?? 'none'}, not ${metadata.publishAt ?? 'none'}`);
     }
 
     const now = clock.now().toISOString();
@@ -111,4 +137,10 @@ export async function publishVideo(deps: PublishDeps, videoId: string): Promise<
       });
     }
   }
+}
+
+/** YouTube may echo a timestamp in another ISO 8601 form (`...Z` without milliseconds). */
+function sameInstant(a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return Date.parse(a) === Date.parse(b);
 }

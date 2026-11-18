@@ -59,8 +59,8 @@ export type YouTubeErrorKind = 'invalid_grant' | 'quota_exceeded' | 'network' | 
 export class YouTubeError extends Error {
   readonly kind: YouTubeErrorKind;
 
-  constructor(kind: YouTubeErrorKind, message: string) {
-    super(message);
+  constructor(kind: YouTubeErrorKind, message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = 'YouTubeError';
     this.kind = kind;
   }

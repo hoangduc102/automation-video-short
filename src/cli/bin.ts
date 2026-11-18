@@ -5,12 +5,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
-import { DryRunYouTubeClient } from '../adapters/dev/dry-run-youtube.ts';
 import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
 import { bundleRemotionProject, RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
 import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
+import { HttpYouTubeClient } from '../adapters/youtube-http.ts';
 import { runApprover } from '../approver/approver.ts';
 import { readDataDir, type PipelineConfig } from '../config/config.ts';
 import { EnvReader, type Env } from '../config/env-reader.ts';
@@ -81,8 +81,18 @@ async function main(argv: string[]): Promise<number> {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) process.once(signal, () => stop.abort());
       return runApprover({
         env,
-        // Walking skeleton (ticket 02): uploads are a dry run that never contacts YouTube.
-        ports: { telegram, clock: systemClock, youtube: new DryRunYouTubeClient() },
+        // Real uploads, bound to the Test Channel token until the launch guard (ticket 21).
+        // Nothing is uploaded until the operator presses a Gate 2 publish button.
+        ports: {
+          telegram,
+          clock: systemClock,
+          youtube: (config) =>
+            new HttpYouTubeClient({
+              oauthClientFile: config.youtube.oauthClientFile,
+              tokenFile: config.youtube.uploadTarget.tokenFile,
+              clock: systemClock,
+            }),
+        },
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'approver.log')),
         signal: stop.signal,
       });

@@ -81,7 +81,7 @@ export async function runSmoke(deps: SmokeDeps): Promise<SmokeResult> {
 
   const approver = await openApprover({
     env,
-    ports: { telegram, clock: deps.ports.clock, youtube: new DryRunYouTubeClient() },
+    ports: { telegram, clock: deps.ports.clock, youtube: () => new DryRunYouTubeClient() },
     logSink: deps.logSink,
   });
   try {

@@ -23,6 +23,8 @@ export interface VideoRecord {
   tg_message_id: number | null;
   callback_nonce: string | null;
   privacy_requested: string | null;
+  /** ISO 8601 UTC Publish Slot of a scheduled video. */
+  publish_at: string | null;
 }
 
 export function getVideo(db: Db, videoId: string): VideoRecord {

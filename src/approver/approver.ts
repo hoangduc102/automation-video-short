@@ -20,7 +20,8 @@ export const FAILED_BUTTON = 'Có lỗi khi ghi nhận, hãy bấm lại';
 export interface ApproverPorts {
   telegram: TelegramClient;
   clock: Clock;
-  youtube: YouTubeClient;
+  /** Builds the client bound to the token of `config.youtube.uploadTarget` (ADR-0013). */
+  youtube: (config: ApproverConfig) => YouTubeClient;
 }
 
 export interface ApproverDeps {
@@ -69,6 +70,7 @@ class ApproverCore implements Approver {
   readonly #db: Db;
   readonly #config: ApproverConfig;
   readonly #ports: ApproverPorts;
+  readonly #youtube: YouTubeClient;
   readonly #log: Logger;
   readonly #actions: Record<string, ButtonAction>;
   #background: Promise<void> = Promise.resolve();
@@ -77,6 +79,7 @@ class ApproverCore implements Approver {
     this.#db = db;
     this.#config = config;
     this.#ports = ports;
+    this.#youtube = ports.youtube(config);
     this.#log = log;
     this.#actions = {
       [GateAction.APPROVE_SCRIPT]: { from: 'SCRIPT_REVIEW', to: 'SCRIPT_APPROVED', answer: 'Đã duyệt kịch bản' },
@@ -201,7 +204,7 @@ class ApproverCore implements Approver {
       config: this.#config,
       clock: this.#ports.clock,
       telegram: this.#ports.telegram,
-      youtube: this.#ports.youtube,
+      youtube: this.#youtube,
       log: this.#log,
     };
   }

@@ -11,8 +11,8 @@ import type {
 /**
  * Walking-skeleton stand-in for YouTube (ticket 02). It never opens a network connection:
  * "uploads" live in memory for the life of the approver process, and IDs start with `DRY`
- * so a link can never be mistaken for a real video. Ticket 15 replaces it with the real
- * client bound to the Test Channel, under the channel guard.
+ * so a link can never be mistaken for a real video. Only the P1 smoke run uses it; the
+ * approver uploads through HttpYouTubeClient (ticket 15).
  */
 export class DryRunYouTubeClient implements YouTubeClient {
   readonly #sessions = new Map<string, { metadata: UploadMetadata; youtubeVideoId?: string }>();

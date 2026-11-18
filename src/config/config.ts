@@ -34,6 +34,12 @@ export interface CommonConfig {
     /** Measured in prerequisite P3 (ADR-0005); unset until then. */
     reconcileWaitMin: number | undefined;
     syntheticMediaFlag: boolean;
+    /**
+     * The channel uploads go to: the token file loaded and the channel ID it must belong to
+     * (ADR-0013). Always the Test Channel until the launch guard of ticket 21 can enable the
+     * Production Channel.
+     */
+    uploadTarget: UploadTarget;
   };
   ops: {
     warmupMode: boolean;
@@ -74,6 +80,12 @@ export interface PipelineConfig extends CommonConfig {
 }
 
 export type ApproverConfig = CommonConfig;
+
+export interface UploadTarget {
+  channel: 'test' | 'production';
+  tokenFile: string;
+  expectedChannelId: string;
+}
 
 export class ConfigError extends Error {
   readonly issues: readonly string[];
@@ -190,15 +202,17 @@ function readYouTube(reader: EnvReader): CommonConfig['youtube'] {
   }
   // Secrets default to DATA_DIR/secrets (plan §3), so moving DATA_DIR moves them too.
   const secretsDir = join(dataDirFrom(reader), 'secrets');
+  const testTokenFile = resolve(reader.string('YT_TEST_TOKEN_FILE', join(secretsDir, 'oauth_token.test.json')));
   return {
     apiKey: reader.raw('YT_API_KEY'),
     oauthClientFile: resolve(reader.string('YT_OAUTH_CLIENT_FILE', join(secretsDir, 'client_secret.json'))),
     tokenFile: resolve(reader.string('YT_TOKEN_FILE', join(secretsDir, 'oauth_token.json'))),
-    testTokenFile: resolve(reader.string('YT_TEST_TOKEN_FILE', join(secretsDir, 'oauth_token.test.json'))),
+    testTokenFile,
     expectedChannelId,
     testExpectedChannelId,
     reconcileWaitMin: reader.optionalInt('UPLOAD_RECONCILE_WAIT_MIN', { min: 0 }),
     syntheticMediaFlag: reader.bool('SYNTHETIC_MEDIA_FLAG', true),
+    uploadTarget: { channel: 'test', tokenFile: testTokenFile, expectedChannelId: testExpectedChannelId },
   };
 }
 
