@@ -4,11 +4,55 @@
 
 **Blocked by:** 02 (Walking skeleton: fixture topic to PUBLISHED with fakes)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user story 111.
 
-- [ ] Image builds for arm64 with native modules compiled in a multi-stage build; Chromium flags are set only in the image.
-- [ ] `run-once` in mock mode inside the container renders one scene and exits 0.
-- [ ] CI (or a documented command) also builds against Node 26.
+- [x] Image builds for arm64 with native modules compiled in a multi-stage build; Chromium flags are set only in the image.
+- [x] `run-once` in mock mode inside the container renders one scene and exits 0.
+- [x] CI (or a documented command) also builds against Node 26.
 - [ ] Operator step: run the smoke test on the Oracle A1 instance and record the result in plan §16.
+
+## Comments
+
+### 2026-11-18: agent work done; operator step left
+
+**Commits:** f4e1b7f (image, `smoke` command, docs), edaf2d2 (executable bit on the script). The base is 27d0bc2.
+
+**Done**
+
+- **`Dockerfile`** (`NODE_VERSION` build arg, default 24):
+  - A `build` stage compiles better-sqlite3 with node-gyp against the image's own Node headers, removes its prebuilt binaries, and fails the build unless `build/Release/better_sqlite3.node` is the addon that loads.
+  - A `runtime` stage installs the plan §4 apt packages, bundles Remotion once into `REMOTION_BUNDLE_DIR=/app/remotion-bundle` (plan §9), and runs as the `node` user.
+  - `CHROMIUM_EXECUTABLE_PATH`, `CHROMIUM_FLAGS`, `FFMPEG_PATH` and `FFPROBE_PATH` are set only here.
+- **`.dockerignore`** is an allowlist, so `.env` and `data/` never enter the build context.
+- **`smoke` command** (`npm run smoke`, and the image's default `CMD`). In a fresh temporary data directory:
+  - `runOnce()` scripts the fixture Topic to Gate 1.
+  - `approver.handleUpdate()` presses "Duyệt kịch bản".
+  - A second `runOnce()` narrates (silent TTS), renders one text scene with Remotion and Chromium, and encodes it with FFmpeg up to Gate 2.
+  - Telegram is in memory and YouTube is the dry run. No `.env` or secret is read.
+  - Exit 0 only when the video is in `VIDEO_REVIEW` and `final.mp4` exists and was sent.
+- **Renderer:**
+  - It uses Chrome's new headless mode for any browser other than Remotion's Chrome Headless Shell.
+  - It uses the prebuilt bundle when `REMOTION_BUNDLE_DIR` is set.
+  - Configuration fails fast when that folder holds no bundle.
+- **Docs:**
+  - `deploy/smoke-arm64.sh [node-version]` and `deploy/README.md` cover the commands and the A1 operator step.
+  - Plan §16 has an unchecked P1 entry for the result.
+- `tsx` moved to `dependencies`, because the image runs the TypeScript sources with it.
+
+**Evidence per checkbox**
+
+1. **Image and native module:** built for `linux/arm64` on Docker Desktop (QEMU) for Node 24.22.3 and Node 26.13.1. The build logs print `better-sqlite3 addon: /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node` and `bundle-remotion: /app/remotion-bundle`.
+2. **Smoke inside the container:** `docker run --platform linux/arm64 --shm-size=2g shorts-smoke:node24-arm64 smoke` printed `smoke: ok {"platform":"linux-arm64","node":"v24.22.3",...,"durationMs":23834,"renderSeconds":360}` and exited 0.
+   - On Windows, `npm run smoke` passed with the bundle made per process and with a prebuilt one.
+   - `test/run-once.test.ts` covers "fails fast when REMOTION_BUNDLE_DIR holds no Remotion bundle".
+   - `npm test`: 93/93. `tsc --noEmit` exits 0.
+3. **Node 26:** `deploy/smoke-arm64.sh 26`. The Node 26.13.1 container printed `smoke: ok {"platform":"linux-arm64","node":"v26.13.1",...,"renderSeconds":440}` and exited 0 (run detached). There is no CI yet, so this is the documented command.
+4. **Operator step:** open. On the A1 instance, run `deploy/smoke-arm64.sh` and record the date, the Node version and the `smoke: ok` line (or the failure) in plan §16.
+
+**Notes**
+
+- Render times under QEMU mean nothing; only A1 numbers count (P2).
+- Three attached runs of the Node 26 smoke on Docker Desktop lost the connection mid-render (`error waiting for container: unexpected EOF`). Once, the Docker Desktop engine itself went down. The detached run passed with `OOMKilled=false`. This looks like a Docker Desktop and QEMU problem on this machine, not the image. Watch for it on A1.
+- ADR-0008 §4 asks for `* text=auto eol=lf` in `.gitattributes`. The file still covers only `*.sh`, plus `Dockerfile` and `.dockerignore` added here. The global rule is left for a separate change.
