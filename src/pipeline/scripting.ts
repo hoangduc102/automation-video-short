@@ -6,7 +6,6 @@ import {
   recordVideoError,
   releaseTopicAfterLlmFailure,
   replaceClaims,
-  rotateNonce,
   scriptOf,
   setColumns,
 } from '../db/videos.ts';
@@ -17,6 +16,7 @@ import { gate1Message, type ClaimSource } from '../gates/messages.ts';
 import { describeError } from '../logging/logger.ts';
 import type { LlmPurpose } from '../ports/llm.ts';
 import type { PipelineContext } from './context.ts';
+import { resendUnsentReviews } from './resend.ts';
 
 interface SourcePackEntry {
   id: number;
@@ -114,15 +114,12 @@ export async function sendGate1(ctx: PipelineContext, videoId: string, nonce: st
 }
 
 /** Resends every Gate 1 message whose ID was never saved, with a fresh nonce (ADR-0001). */
-export async function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
-  const pending = ctx.db
-    .prepare(`SELECT id FROM videos WHERE state = 'SCRIPT_REVIEW' AND tg_message_id IS NULL ORDER BY created_at`)
-    .pluck()
-    .all() as string[];
-  for (const videoId of pending) {
-    const nonce = rotateNonce(ctx.db, ctx.ports.random, videoId);
-    await ctx.report.step('gate1 resend', () => sendGate1(ctx, videoId, nonce));
-  }
+export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
+  return resendUnsentReviews(ctx, {
+    state: 'SCRIPT_REVIEW',
+    step: 'gate1 resend',
+    send: (videoId, nonce) => sendGate1(ctx, videoId, nonce),
+  });
 }
 
 async function callLlm<T>(

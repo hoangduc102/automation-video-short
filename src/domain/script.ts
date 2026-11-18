@@ -38,13 +38,17 @@ export const SceneSchema = z.object({
 });
 export type Scene = z.infer<typeof SceneSchema>;
 
+/** YouTube refuses `<` and `>` in a video's title, description and tags. */
+const NO_ANGLE_BRACKETS = /^[^<>]*$/;
+const youtubeText = () => z.string().regex(NO_ANGLE_BRACKETS, 'must not contain < or > (YouTube refuses them)');
+
 export const ScriptSchema = z.object({
   schema_version: z.literal(1),
-  title: z.string().min(1).max(70),
+  title: youtubeText().min(1).max(70),
   hook: z.string().min(1),
   closing_question: z.string().min(1),
-  description: z.string(),
-  tags: z.array(z.string()).max(8),
+  description: youtubeText(),
+  tags: z.array(youtubeText()).max(8),
   angle_type: z.string().min(1),
   structure_id: z.string().min(1),
   target_seconds: z.number().int().positive(),

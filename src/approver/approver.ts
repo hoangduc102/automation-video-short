@@ -2,7 +2,7 @@ import { loadApproverConfig, type ApproverConfig } from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase, type Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { findVideoByNonce, setColumns, type VideoRecord } from '../db/videos.ts';
+import { findVideoByNonce, recordVideoError, setColumns, type VideoRecord } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { GateAction, parseCallbackData } from '../gates/callback-data.ts';
@@ -11,9 +11,11 @@ import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { TelegramClient, TelegramUpdate, UpdateBatch } from '../ports/telegram.ts';
 import type { YouTubeClient } from '../ports/youtube.ts';
-import { publishVideo } from './publish.ts';
+import { escapeHtml } from '../telegram/html.ts';
+import { publishVideo, type PublishDeps } from './publish.ts';
 
 export const EXPIRED_BUTTON = 'Nút đã hết hạn';
+export const FAILED_BUTTON = 'Có lỗi khi ghi nhận, hãy bấm lại';
 
 export interface ApproverPorts {
   telegram: TelegramClient;
@@ -28,8 +30,13 @@ export interface ApproverDeps {
 }
 
 export interface Approver {
-  /** Handles one Telegram update; never throws for a bad or foreign update. */
+  /**
+   * Handles one Telegram update and never throws. Slow work a decision starts (an upload)
+   * runs in the background, one job at a time, so long polling is never blocked.
+   */
   handleUpdate(update: TelegramUpdate): Promise<void>;
+  /** Resolves when every background job started so far has finished. */
+  settled(): Promise<void>;
   close(): void;
 }
 
@@ -40,19 +47,22 @@ interface ButtonAction {
   answer: string;
   /** Extra columns set in the same transaction as the CAS. */
   set?: Record<string, string>;
-  /** Work after the decision is recorded and acknowledged. */
+  /** Background work after the decision is recorded and acknowledged. */
   after?: (video: VideoRecord) => Promise<void>;
 }
 
 /**
- * Validates configuration and migrates the database, then returns the approver core. Throws
- * ConfigError when the configuration is invalid.
+ * Validates configuration, migrates the database and recovers uploads a previous approver
+ * process left unfinished, then returns the approver core. Throws ConfigError when the
+ * configuration is invalid.
  */
-export function openApprover(deps: ApproverDeps): Approver {
+export async function openApprover(deps: ApproverDeps): Promise<Approver> {
   const log = createLogger({ sink: deps.logSink, clock: deps.ports.clock, secrets: secretsFromEnv(deps.env) });
   const config = loadApproverConfig(deps.env);
   const db = openDatabase(databaseFile(config.dataDir));
-  return new ApproverCore(db, config, deps.ports, log);
+  const core = new ApproverCore(db, config, deps.ports, log);
+  await core.recoverInterruptedUploads();
+  return core;
 }
 
 class ApproverCore implements Approver {
@@ -61,6 +71,7 @@ class ApproverCore implements Approver {
   readonly #ports: ApproverPorts;
   readonly #log: Logger;
   readonly #actions: Record<string, ButtonAction>;
+  #background: Promise<void> = Promise.resolve();
 
   constructor(db: Db, config: ApproverConfig, ports: ApproverPorts, log: Logger) {
     this.#db = db;
@@ -76,18 +87,7 @@ class ApproverCore implements Approver {
         to: 'APPROVED',
         answer: 'Đã duyệt, đang đăng công khai…',
         set: { privacy_requested: 'public' },
-        after: (video) =>
-          publishVideo(
-            {
-              db: this.#db,
-              config: this.#config,
-              clock: this.#ports.clock,
-              telegram: this.#ports.telegram,
-              youtube: this.#ports.youtube,
-              log: this.#log,
-            },
-            video.id,
-          ),
+        after: (video) => publishVideo(this.#publishDeps(), video.id),
       },
     };
   }
@@ -100,37 +100,110 @@ class ApproverCore implements Approver {
     // Edit Sheet replies arrive with ticket 08.
     if (update.kind !== 'callback_query') return;
 
-    const parsed = parseCallbackData(update.data);
-    const action = parsed ? this.#actions[parsed.action] : undefined;
-    const video = parsed ? findVideoByNonce(this.#db, parsed.nonce) : undefined;
-    if (!action || !video || video.state !== action.from || !this.#decide(video, action)) {
+    let decided: { video: VideoRecord; action: ButtonAction } | null;
+    try {
+      decided = this.#decideFromButton(update.data);
+    } catch (error) {
+      // The decision was not recorded (its transaction rolled back): say so, never stay silent.
+      this.#log.error(`could not record the press in update ${update.updateId}`, error);
+      await this.#answer(update.callbackQueryId, FAILED_BUTTON);
+      return;
+    }
+    if (decided === null) {
       await this.#answer(update.callbackQueryId, EXPIRED_BUTTON);
       return;
     }
 
+    const { video, action } = decided;
     await this.#answer(update.callbackQueryId, action.answer);
     if (video.tg_message_id !== null) {
       await this.#removeButtons(video.tg_message_id);
     }
-    await action.after?.(video);
+    if (action.after) {
+      const after = action.after;
+      this.#enqueue(`after ${action.to} of ${video.id}`, () => after(video));
+    }
+  }
+
+  settled(): Promise<void> {
+    return this.#background;
   }
 
   close(): void {
     this.#db.close();
   }
 
+  /**
+   * Startup recovery for uploads (ADR-0005). `APPROVED` means no session was opened yet, so the
+   * upload simply starts. `UPLOADING` means a session may exist and may even have finished;
+   * opening a new one could duplicate the video, so the video is parked in `FAILED_UPLOAD`
+   * until the session check and Channel Reconciliation of ticket 16 can resolve it.
+   */
+  async recoverInterruptedUploads(): Promise<void> {
+    const ids = (state: VideoState) =>
+      this.#db.prepare(`SELECT id FROM videos WHERE state = ? ORDER BY state_updated_at, id`).pluck().all(state) as string[];
+
+    for (const videoId of ids('UPLOADING')) {
+      const parked = writeTransaction(this.#db, () => {
+        const note = 'upload interrupted when the approver stopped';
+        if (!transitionVideoState(this.#db, this.#ports.clock, { videoId, from: 'UPLOADING', to: 'FAILED_UPLOAD', note })) {
+          return false;
+        }
+        recordVideoError(this.#db, this.#log, videoId, new Error(note));
+        return true;
+      });
+      if (!parked) continue;
+      this.#log.warn(`video ${videoId} was left UPLOADING; parked in FAILED_UPLOAD`);
+      await this.#notify(
+        `Upload <code>${escapeHtml(videoId)}</code> bị gián đoạn khi approver dừng; video ở FAILED_UPLOAD. ` +
+          'Không tự upload lại để tránh trùng video.',
+      );
+    }
+    for (const videoId of ids('APPROVED')) {
+      this.#log.info(`video ${videoId} was left APPROVED; uploading it now`);
+      this.#enqueue(`upload of ${videoId}`, () => publishVideo(this.#publishDeps(), videoId));
+    }
+  }
+
   #isOperator(update: TelegramUpdate): boolean {
     return update.chat.id === this.#config.telegram.chatId && this.#config.telegram.allowedUserIds.includes(update.from.id);
   }
 
-  /** CAS plus the nonce cleared, so the same button can never act twice (ADR-0004). */
-  #decide(video: VideoRecord, action: ButtonAction): boolean {
+  /**
+   * Looks the video up by the nonce in `<action>:<nonce>` and records the decision by CAS,
+   * clearing the nonce in the same transaction so the button can never act twice (ADR-0004).
+   * Returns null when the button is unknown, stale, or lost the CAS.
+   */
+  #decideFromButton(data: string): { video: VideoRecord; action: ButtonAction } | null {
+    const parsed = parseCallbackData(data);
+    const action = parsed ? this.#actions[parsed.action] : undefined;
+    const video = parsed ? findVideoByNonce(this.#db, parsed.nonce) : undefined;
+    if (!action || !video || video.state !== action.from) return null;
     const db = this.#db;
-    return writeTransaction(db, () => {
+    const won = writeTransaction(db, () => {
       if (!transitionVideoState(db, this.#ports.clock, { videoId: video.id, from: action.from, to: action.to })) return false;
       setColumns(db, video.id, { ...action.set, callback_nonce: null });
       return true;
     });
+    return won ? { video, action } : null;
+  }
+
+  /** Chains background work so jobs run one at a time; a failing job never breaks the chain. */
+  #enqueue(name: string, job: () => Promise<void>): void {
+    this.#background = this.#background.then(job).catch((error: unknown) => {
+      this.#log.error(`${name} failed`, error);
+    });
+  }
+
+  #publishDeps(): PublishDeps {
+    return {
+      db: this.#db,
+      config: this.#config,
+      clock: this.#ports.clock,
+      telegram: this.#ports.telegram,
+      youtube: this.#ports.youtube,
+      log: this.#log,
+    };
   }
 
   async #answer(callbackQueryId: string, text: string): Promise<void> {
@@ -138,6 +211,14 @@ class ApproverCore implements Approver {
       await this.#ports.telegram.answerCallbackQuery({ callbackQueryId, text });
     } catch (error) {
       this.#log.error('answerCallbackQuery failed', error);
+    }
+  }
+
+  async #notify(text: string): Promise<void> {
+    try {
+      await this.#ports.telegram.sendMessage({ chatId: this.#config.telegram.chatId, text });
+    } catch (error) {
+      this.#log.error('could not notify the operator', error);
     }
   }
 
@@ -157,13 +238,14 @@ const POLL_RETRY_MS = 5000;
 
 /**
  * The long-running `approver` process: long-polls Telegram and hands each update to
- * `handleUpdate`, in order, until stopped. The heartbeat arrives with ticket 18.
+ * `handleUpdate`, in order, until stopped; then waits for running uploads before exiting.
+ * The heartbeat arrives with ticket 18.
  */
 export async function runApprover(deps: ApproverDeps & { signal: AbortSignal }): Promise<ExitCode> {
   const log = createLogger({ sink: deps.logSink, clock: deps.ports.clock, secrets: secretsFromEnv(deps.env) });
   let approver: Approver;
   try {
-    approver = openApprover(deps);
+    approver = await openApprover(deps);
   } catch (error) {
     return exitOnConfigError(log, error);
   }
@@ -182,16 +264,11 @@ export async function runApprover(deps: ApproverDeps & { signal: AbortSignal }):
         await sleep(POLL_RETRY_MS, deps.signal);
         continue;
       }
-      for (const update of batch.updates) {
-        try {
-          await approver.handleUpdate(update);
-        } catch (error) {
-          log.error(`update ${update.updateId} failed`, error);
-        }
-      }
+      for (const update of batch.updates) await approver.handleUpdate(update);
       // Advance past every returned update, handled or not; replays are harmless (CAS).
       offset = batch.nextOffset ?? offset;
     }
+    await approver.settled();
     log.info('approver stopped');
     return ExitCode.OK;
   } finally {

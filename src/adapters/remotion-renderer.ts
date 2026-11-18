@@ -38,7 +38,11 @@ export class RemotionRenderer implements Renderer {
 
   async render(request: RenderRequest): Promise<RenderResult> {
     const started = this.#options.clock.now().getTime();
-    this.#serveUrl ??= bundle({ entryPoint: ENTRY_POINT });
+    // Bundle once and reuse; a failed bundle is forgotten so the next render tries again.
+    this.#serveUrl ??= bundle({ entryPoint: ENTRY_POINT }).catch((error: unknown) => {
+      this.#serveUrl = undefined;
+      throw error;
+    });
     const serveUrl = await this.#serveUrl;
     const inputProps = skeletonProps(request);
     const { cancelSignal, cancel } = makeCancelSignal();

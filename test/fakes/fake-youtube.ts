@@ -29,6 +29,18 @@ export class FakeYouTubeClient implements YouTubeClient {
   #nextSession = 1;
   #nextVideo = 1;
 
+  #hold: Promise<void> | null = null;
+
+  /** Byte uploads wait until the returned release function is called (a slow upload). */
+  holdUploads(): () => void {
+    let release!: () => void;
+    this.#hold = new Promise((resolve) => (release = resolve));
+    return () => {
+      this.#hold = null;
+      release();
+    };
+  }
+
   scriptUpload(...outcomes: (Error | UploadSessionStatus)[]): void {
     this.#uploadScript.push(...outcomes);
   }
@@ -52,6 +64,7 @@ export class FakeYouTubeClient implements YouTubeClient {
   async uploadBytes(sessionUri: string, filePath: string, start: number, sizeBytes: number): Promise<UploadSessionStatus> {
     this.calls.push(`videos.insert:upload@${start}`);
     statSync(filePath);
+    if (this.#hold) await this.#hold;
     const scripted = this.#uploadScript.shift();
     if (scripted instanceof Error) throw scripted;
     if (scripted !== undefined) return this.#apply(sessionUri, scripted);

@@ -86,9 +86,16 @@ export interface Scenario {
   youtube: FakeYouTubeClient;
   logLines: string[];
   runOnce(): Promise<RunOutcome>;
+  /** Starts the approver process once (startup recovery runs here) and returns it. */
+  startApprover(): Promise<Approver>;
+  /** Stops the running approver, as a crash or restart would, and starts a new one. */
+  restartApprover(): Promise<Approver>;
   /** Feeds one Telegram update to the approver, as its long-polling loop would. */
   handleUpdate(update: TelegramUpdate): Promise<void>;
-  /** Presses an inline button as the operator (or as `from` / in `chat` when given). */
+  /**
+   * Presses an inline button as the operator (or as `from` / in `chat` when given) and waits
+   * for the work it started in the background, such as an upload.
+   */
   press(button: InlineButton, as?: { userId?: string; chatId?: string }): Promise<void>;
   /** Seeds the fixture Topic and scripts the fake LLM to return its canned brief and script. */
   seedFixture(): { topicId: number; snapshotId: number };
@@ -142,8 +149,8 @@ export async function createScenario(): Promise<Scenario> {
         }),
         logSink: { write: (line) => scenario.logLines.push(line) },
       }),
-    handleUpdate: (update) => {
-      approver ??= openApprover({
+    startApprover: async () => {
+      approver ??= await openApprover({
         env: scenario.env,
         ports: {
           telegram: scenario.telegram,
@@ -152,10 +159,16 @@ export async function createScenario(): Promise<Scenario> {
         },
         logSink: { write: (line) => scenario.logLines.push(line) },
       });
-      return approver.handleUpdate(update);
+      return approver;
     },
-    press: (button, as = {}) =>
-      scenario.handleUpdate({
+    restartApprover: async () => {
+      approver?.close();
+      approver = undefined;
+      return scenario.startApprover();
+    },
+    handleUpdate: async (update) => (await scenario.startApprover()).handleUpdate(update),
+    press: async (button, as = {}) => {
+      await scenario.handleUpdate({
         updateId: nextUpdateId++,
         kind: 'callback_query',
         callbackQueryId: `cq${nextUpdateId}`,
@@ -163,7 +176,9 @@ export async function createScenario(): Promise<Scenario> {
         chat: { id: as.chatId ?? OPERATOR.chatId },
         messageId: 1,
         data: button.callbackData,
-      }),
+      });
+      await (await scenario.startApprover()).settled();
+    },
     seedFixture: () => {
       const db = openDatabase(join(dataDir, 'system.db'));
       try {

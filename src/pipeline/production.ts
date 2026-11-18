@@ -1,6 +1,6 @@
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, recordVideoError, rotateNonce, scriptOf, setColumns } from '../db/videos.ts';
+import { enterReview, getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { narrationOf } from '../domain/script.ts';
 import type { VideoState } from '../domain/video-states.ts';
@@ -9,6 +9,7 @@ import type { WordBoundary } from '../ports/tts.ts';
 import { pendingPaths } from '../storage/paths.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import type { PipelineContext } from './context.ts';
+import { resendUnsentReviews } from './resend.ts';
 
 /** Generous bound for a 1080x1920 render of up to 55 s at concurrency 1 (plan §9). */
 const RENDER_TIMEOUT_MS = 20 * 60 * 1000;
@@ -100,18 +101,15 @@ export async function produceVideo(ctx: PipelineContext, videoId: string): Promi
  * failed), with a fresh nonce, from the file already in `pending/`. Mirrors the Gate 1
  * resend of ADR-0001 so a rendered video is never stranded in VIDEO_REVIEW.
  */
-export async function resendUnsentGate2(ctx: PipelineContext): Promise<void> {
-  const pending = ctx.db
-    .prepare(`SELECT id FROM videos WHERE state = 'VIDEO_REVIEW' AND tg_message_id IS NULL ORDER BY created_at`)
-    .pluck()
-    .all() as string[];
-  for (const videoId of pending) {
-    const nonce = rotateNonce(ctx.db, ctx.ports.random, videoId);
-    ctx.report.video(videoId, 'VIDEO_REVIEW');
-    await ctx.report.step('gate2 resend', () =>
-      sendGate2(ctx, videoId, nonce, pendingPaths(ctx.config.dataDir, videoId).final),
-    );
-  }
+export function resendUnsentGate2(ctx: PipelineContext): Promise<void> {
+  const finalOf = (videoId: string) => pendingPaths(ctx.config.dataDir, videoId).final;
+  return resendUnsentReviews(ctx, {
+    state: 'VIDEO_REVIEW',
+    step: 'gate2 resend',
+    send: (videoId, nonce) => sendGate2(ctx, videoId, nonce, finalOf(videoId)),
+    // Without the rendered file there is nothing to review; the expiry sweep (ticket 18) ends it.
+    blocker: (videoId) => (existsSync(finalOf(videoId)) ? null : 'thiếu final.mp4 trong pending/'),
+  });
 }
 
 async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string, filePath: string): Promise<void> {

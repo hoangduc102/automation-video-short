@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { transitionVideoState } from '../src/db/video-state-store.ts';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
 import { ExitCode } from '../src/process/exit-codes.ts';
 import { buttonsOf, createScenario, OPERATOR, type Scenario } from './harness.ts';
@@ -453,6 +454,136 @@ describe('walking skeleton: robustness', () => {
       expect(gate1.text.split(`<${tag}>`).length).toBe(gate1.text.split(`</${tag}>`).length);
     }
     expect(videoRow(scenario)!.tg_message_id).not.toBeNull();
+  });
+});
+
+describe('walking skeleton: approver restarts and failures', () => {
+  /** Simulates a crash after the Gate 2 decision was recorded, by moving the video by CAS. */
+  function leaveVideoIn(scenario: Scenario, states: ('APPROVED' | 'UPLOADING')[]) {
+    const db = scenario.openWritableDb();
+    const id = videoRow(scenario)!.id as string;
+    let from = 'VIDEO_REVIEW' as const as 'VIDEO_REVIEW' | 'APPROVED' | 'UPLOADING';
+    db.prepare(`UPDATE videos SET privacy_requested = 'public', callback_nonce = NULL WHERE id = ?`).run(id);
+    for (const to of states) {
+      expect(transitionVideoState(db, scenario.clock, { videoId: id, from, to })).toBe(true);
+      from = to;
+    }
+  }
+
+  it('uploads a video left APPROVED when the approver starts again', async () => {
+    const scenario = await createScenario();
+    await reachGate2(scenario);
+    leaveVideoIn(scenario, ['APPROVED']);
+
+    await (await scenario.restartApprover()).settled();
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'PUBLISHED' });
+    expect(scenario.youtube.uploads).toHaveLength(1);
+  });
+
+  it('parks a video left UPLOADING in FAILED_UPLOAD on start, without opening a new upload', async () => {
+    const scenario = await createScenario();
+    await reachGate2(scenario);
+    leaveVideoIn(scenario, ['APPROVED', 'UPLOADING']);
+
+    await (await scenario.restartApprover()).settled();
+
+    // The old session may have finished; only a session check or reconciliation can tell (ADR-0005).
+    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_UPLOAD' });
+    expect(scenario.youtube.calls).toEqual([]);
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/FAILED_UPLOAD/);
+  });
+
+  it('keeps polling while an upload runs: the publish press returns before the upload ends', async () => {
+    const scenario = await createScenario();
+    const { gate2 } = await reachGate2(scenario);
+    const release = scenario.youtube.holdUploads();
+
+    await scenario.handleUpdate({
+      updateId: 900,
+      kind: 'callback_query',
+      callbackQueryId: 'cq900',
+      from: { id: OPERATOR.userId },
+      chat: { id: OPERATOR.chatId },
+      messageId: 1,
+      data: buttonsOf(gate2).named(/đăng công khai/).callbackData,
+    });
+    expect(videoRow(scenario)).toMatchObject({ state: 'UPLOADING' });
+
+    release();
+    await (await scenario.startApprover()).settled();
+    expect(videoRow(scenario)).toMatchObject({ state: 'PUBLISHED' });
+  });
+
+  it('answers the press with an error instead of dropping it when recording the decision fails', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+    scenario
+      .openWritableDb()
+      .exec(`CREATE TRIGGER broken BEFORE UPDATE ON videos BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;`);
+
+    await scenario.press(buttonsOf(gate1).named(/Duyệt/));
+
+    expect(scenario.telegram.callbackAnswers.at(-1)?.text).toMatch(/lỗi.*bấm lại/i);
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW' });
+  });
+
+  it('rejects a script whose title, description or tags contain < or >, which YouTube refuses', async () => {
+    const scenario = await createScenario();
+    const { snapshotId } = scenario.seedFixture();
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { output: cannedBrief() });
+    scenario.llm.respond('script', { output: { ...cannedScript(snapshotId, 25), description: 'price < value' } });
+
+    await scenario.runOnce();
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_LLM' });
+  });
+
+  it('keeps Gate 1 within 4096 characters even when the brief itself is huge', async () => {
+    const scenario = await createScenario();
+    const { snapshotId } = scenario.seedFixture();
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { output: { ...cannedBrief(), mechanism: 'm'.repeat(3000), counterexample: 'c'.repeat(3000) } });
+    scenario.llm.respond('script', { output: cannedScript(snapshotId, 25) });
+
+    await scenario.runOnce();
+
+    const gate1 = scenario.telegram.messages.find((message) => message.replyMarkup)!;
+    expect(gate1.text.length).toBeLessThanOrEqual(4096);
+    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · 25s$/);
+  });
+
+  it('keeps the Gate 2 caption within 1024 characters even with very long tags', async () => {
+    const scenario = await createScenario();
+    const { snapshotId } = scenario.seedFixture();
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { output: cannedBrief() });
+    scenario.llm.respond('script', { output: { ...cannedScript(snapshotId, 25), tags: new Array(8).fill('t'.repeat(200)) } });
+    await scenario.runOnce();
+    await scenario.press(buttonsOf(scenario.telegram.messages.find((m) => m.replyMarkup)).named(/Duyệt/));
+
+    await scenario.runOnce();
+
+    const caption = scenario.telegram.videos.at(-1)!.caption!;
+    expect(caption.length).toBeLessThanOrEqual(1024);
+    expect(caption).toContain('containsSyntheticMedia: true');
+  });
+
+  it('does not try to resend Gate 2 when the rendered file is gone, and says so', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+    await scenario.press(buttonsOf(gate1).named(/Duyệt/));
+    scenario.telegram.failSendsMatching(/Cổng 2/);
+    await scenario.runOnce();
+    scenario.telegram.failSendsMatching(null);
+    rmSync(join(scenario.dataDir, 'pending', videoRow(scenario)!.id as string, 'final.mp4'));
+    const attemptsBefore = scenario.telegram.videos.length;
+
+    await scenario.runOnce();
+
+    expect(scenario.telegram.videos).toHaveLength(attemptsBefore);
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/final\.mp4/);
   });
 });
 

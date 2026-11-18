@@ -30,16 +30,16 @@ export function gate1Message(input: {
   const { brief, script } = input;
   const head = [
     `<b>Cổng 1 · Duyệt kịch bản</b>`,
-    `Video <code>${escapeHtml(input.videoId)}</code> · ${escapeHtml(input.topicTitle)}`,
+    `Video <code>${escapeHtml(input.videoId)}</code> · ${field(input.topicTitle, 200)}`,
     '',
     `<b>Brief</b>`,
-    `Luận điểm: ${escapeHtml(brief.thesis)}`,
-    `Cơ chế: ${escapeHtml(brief.mechanism)}`,
-    `Giới hạn: ${escapeHtml(brief.boundary_condition)}`,
-    `Phản ví dụ: ${escapeHtml(brief.counterexample)}`,
+    `Luận điểm: ${field(brief.thesis, BRIEF_FIELD_LIMIT)}`,
+    `Cơ chế: ${field(brief.mechanism, BRIEF_FIELD_LIMIT)}`,
+    `Giới hạn: ${field(brief.boundary_condition, BRIEF_FIELD_LIMIT)}`,
+    `Phản ví dụ: ${field(brief.counterexample, BRIEF_FIELD_LIMIT)}`,
     '',
-    `<b>Tiêu đề:</b> ${escapeHtml(script.title)}`,
-    `<b>Hook:</b> ${escapeHtml(script.hook)}`,
+    `<b>Tiêu đề:</b> ${field(script.title, 120)}`,
+    `<b>Hook:</b> ${field(script.hook, 300)}`,
   ];
   const body = [
     ...script.scenes.map(
@@ -54,8 +54,8 @@ export function gate1Message(input: {
   ];
   const foot = [
     '',
-    `Góc nhìn: ${escapeHtml(script.angle_type)} · Khuôn: ${escapeHtml(script.structure_id)}`,
-    `Generator: ${escapeHtml(input.generatorModel)} · ${script.target_seconds}s`,
+    `Góc nhìn: ${field(script.angle_type, 60)} · Khuôn: ${field(script.structure_id, 60)}`,
+    `Generator: ${field(input.generatorModel, 80)} · ${script.target_seconds}s`,
   ];
   return {
     text: joinWithinLimit(head, body, foot, MESSAGE_LIMIT),
@@ -85,13 +85,14 @@ export function gate2Caption(input: {
   const { script } = input;
   const head = [
     `<b>Cổng 2 · Duyệt video</b> <code>${escapeHtml(input.videoId)}</code>`,
-    `<b>${escapeHtml(script.title)}</b>`,
-    `Tags: ${escapeHtml(script.tags.join(', '))}`,
-    `containsSyntheticMedia: ${input.containsSyntheticMedia} · TTS: ${escapeHtml(input.ttsProvider)} · ${(input.durationMs / 1000).toFixed(1)}s`,
+    `<b>${field(script.title, 120)}</b>`,
+    `Tags: ${field(script.tags.join(', '), 300)}`,
+    `containsSyntheticMedia: ${input.containsSyntheticMedia} · TTS: ${field(input.ttsProvider, 40)} · ${(input.durationMs / 1000).toFixed(1)}s`,
   ].join('\n');
+  // Every head field is bounded, so the head always fits and the description gets the rest.
   const room = CAPTION_LIMIT - head.length - 2;
   return {
-    caption: `${head}\n\n${truncateEscaped(escapeHtml(script.description), room)}`,
+    caption: room > 1 ? `${head}\n\n${field(script.description, room)}` : head,
     replyMarkup: {
       kind: 'inline_keyboard',
       rows: [[button('Duyệt và đăng công khai', GateAction.PUBLISH_NOW, input.nonce)]],
@@ -116,6 +117,14 @@ function joinWithinLimit(head: readonly string[], body: readonly string[], foot:
     size += line.length + 1;
   }
   return [...head, ...kept, `… (bỏ bớt ${body.length - kept.length} dòng vì quá dài)`, ...foot].join('\n');
+}
+
+/** Each brief field is capped so the Gate 1 header always leaves room for the footer. */
+const BRIEF_FIELD_LIMIT = 500;
+
+/** Escapes untrusted text and caps it at `limit` characters of HTML. */
+function field(value: string, limit: number): string {
+  return truncateEscaped(escapeHtml(value), limit);
 }
 
 /** Truncates escaped text to `limit` without splitting an HTML entity. */
