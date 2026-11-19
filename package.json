@@ -7,6 +7,7 @@
   "scripts": {
     "run-once": "tsx src/cli/bin.ts run-once",
     "approver": "tsx src/cli/bin.ts approver",
+    "topics": "tsx src/cli/bin.ts topics",
     "dev:seed": "tsx src/cli/bin.ts seed-fixture",
     "browser:ensure": "tsx src/cli/bin.ts ensure-browser",
     "smoke": "tsx src/cli/bin.ts smoke",
@@ -24,6 +25,7 @@
     "react-dom": "19.3.1",
     "remotion": "4.0.544",
     "tsx": "^4.23.15",
+    "yaml": "2.8.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

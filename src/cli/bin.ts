@@ -10,6 +10,7 @@ import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
 import { bundleRemotionProject, RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
 import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
+import { HttpWikipediaClient } from '../adapters/wikipedia-http.ts';
 import { HttpYouTubeClient } from '../adapters/youtube-http.ts';
 import { runApprover } from '../approver/approver.ts';
 import { readDataDir, type PipelineConfig } from '../config/config.ts';
@@ -19,17 +20,19 @@ import { seedFixtureTopic } from '../dev/seed.ts';
 import { runSmoke } from '../dev/smoke.ts';
 import type { LogSink } from '../logging/logger.ts';
 import { runOnce, type WorkPorts } from '../pipeline/run-once.ts';
+import { runTopics, type TopicsCommand } from '../topics/run-topics.ts';
 
 /** This file lives at `<project>/src/cli/bin.ts`. */
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const COMMANDS = ['run-once', 'approver', 'seed-fixture', 'ensure-browser', 'smoke', 'bundle-remotion'] as const;
+const COMMANDS = ['run-once', 'approver', 'topics', 'seed-fixture', 'ensure-browser', 'smoke', 'bundle-remotion'] as const;
 type Command = (typeof COMMANDS)[number];
-const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>`;
+const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>\n       bin.ts topics sync\n       bin.ts topics refresh <slug>`;
 const EX_USAGE = 64;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
-  if (rest.length > 0 || !COMMANDS.includes(command as Command)) {
+  const topicsCommand = command === 'topics' ? parseTopicsCommand(rest) : null;
+  if (!COMMANDS.includes(command as Command) || (command === 'topics' ? topicsCommand === null : rest.length > 0)) {
     process.stderr.write(`${USAGE}\n`);
     return EX_USAGE;
   }
@@ -56,8 +59,19 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`browser: ${JSON.stringify(status)}\n`);
       return 0;
     }
+    case 'topics': {
+      // The Topic bank lives in git at <project>/topics (plan §6.1); the cwd is the project root.
+      const outcome = await runTopics({
+        env,
+        topicsDir: resolve('topics'),
+        command: topicsCommand!,
+        ports: { wikipedia: new HttpWikipediaClient(), clock: systemClock },
+        output: { write: (line) => process.stdout.write(`${line}\n`) },
+      });
+      return outcome.exitCode;
+    }
     case 'seed-fixture': {
-      // Stands in for `topics sync` (ticket 04) so the walking skeleton has a Topic.
+      // Dev only: the fixture Topic without a Topic bank (walking skeleton, smoke run).
       const db = openDatabase(databaseFile(dataDir));
       try {
         const seeded = seedFixtureTopic(db, systemClock);
@@ -98,6 +112,12 @@ async function main(argv: string[]): Promise<number> {
       });
     }
   }
+}
+
+function parseTopicsCommand(args: string[]): TopicsCommand | null {
+  if (args.length === 1 && args[0] === 'sync') return { kind: 'sync' };
+  if (args.length === 2 && args[0] === 'refresh' && args[1] !== undefined) return { kind: 'refresh', slug: args[1] };
+  return null;
 }
 
 /** Walking skeleton (ticket 02): canned LLM and silent TTS; render and encode are real. */

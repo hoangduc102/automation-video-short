@@ -6,6 +6,10 @@ export const ExitCode = {
   OK: 0,
   /** Unexpected error; the stack trace went to the log and, when possible, to Telegram. */
   FAILURE: 1,
+  /** The command line is wrong, e.g. `topics refresh` with an unknown slug. EX_USAGE. */
+  USAGE: 64,
+  /** `topics sync` / `topics refresh`: the Topic bank is invalid or a source is broken. EX_DATAERR. */
+  TOPICS_INVALID: 65,
   /** Another `run-once` holds the Run Lock (ADR-0008). EX_TEMPFAIL. */
   RUN_LOCK_HELD: 75,
   /** Configuration is missing or invalid; nothing was done. EX_CONFIG. */

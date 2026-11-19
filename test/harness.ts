@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach } from 'vitest';
 import { openApprover, type Approver } from '../src/approver/approver.ts';
@@ -10,6 +10,7 @@ import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
 import { seedFixtureTopic } from '../src/dev/seed.ts';
 import { runOnce, type RunOutcome } from '../src/pipeline/run-once.ts';
 import type { InlineButton, TelegramUpdate } from '../src/ports/telegram.ts';
+import { runTopics, type TopicsCommand, type TopicsOutcome } from '../src/topics/run-topics.ts';
 import { FakeClock } from './fakes/fake-clock.ts';
 import { FakeLlmClient } from './fakes/fake-llm.ts';
 import { FakeEncoder, FakeMediaProbe, FakeRenderer } from './fakes/fake-media.ts';
@@ -17,6 +18,7 @@ import { FakeRandomSource } from './fakes/fake-random.ts';
 import { FakeSystemProbe } from './fakes/fake-system-probe.ts';
 import { FakeTelegramClient } from './fakes/fake-telegram.ts';
 import { FakeTtsProvider } from './fakes/fake-tts.ts';
+import { FakeWikipediaClient } from './fakes/fake-wikipedia.ts';
 import { FakeYouTubeClient } from './fakes/fake-youtube.ts';
 
 export const TEST_SECRETS = {
@@ -84,8 +86,17 @@ export interface Scenario {
   encoder: FakeEncoder;
   mediaProbe: FakeMediaProbe;
   youtube: FakeYouTubeClient;
+  wikipedia: FakeWikipediaClient;
+  /** The Topic bank directory (`topics/` in the repository). */
+  topicsDir: string;
   logLines: string[];
   runOnce(): Promise<RunOutcome>;
+  /** Writes `topics/<name>` (a YAML file or `sources/<slug>/<n>.md`) for the next topics command. */
+  writeTopicsFile(name: string, content: string): void;
+  /** Deletes `topics/<name>`. */
+  removeTopicsFile(name: string): void;
+  /** Runs `topics sync` or `topics refresh <slug>` as the CLI would. */
+  topics(command: TopicsCommand): Promise<TopicsOutcome>;
   /** Starts the approver process once (startup recovery runs here) and returns it. */
   startApprover(): Promise<Approver>;
   /** Stops the running approver, as a crash or restart would, and starts a new one. */
@@ -108,6 +119,7 @@ export interface Scenario {
 /** A fresh data directory with a real SQLite file and fakes for every external system. */
 export async function createScenario(): Promise<Scenario> {
   const dataDir = mkdtempSync(join(tmpdir(), 'shorts-scenario-'));
+  const topicsDir = mkdtempSync(join(tmpdir(), 'shorts-topics-'));
   const openConnections: Database.Database[] = [];
   let approver: Approver | undefined;
   let nextUpdateId = 1;
@@ -115,6 +127,7 @@ export async function createScenario(): Promise<Scenario> {
     approver?.close();
     for (const db of openConnections) db.close();
     rmSync(dataDir, { recursive: true, force: true });
+    rmSync(topicsDir, { recursive: true, force: true });
   });
 
   const scenario: Scenario = {
@@ -130,6 +143,8 @@ export async function createScenario(): Promise<Scenario> {
     encoder: new FakeEncoder(),
     mediaProbe: new FakeMediaProbe(),
     youtube: new FakeYouTubeClient(),
+    wikipedia: new FakeWikipediaClient(),
+    topicsDir,
     logLines: [],
     runOnce: () =>
       runOnce({
@@ -148,6 +163,20 @@ export async function createScenario(): Promise<Scenario> {
           mediaProbe: scenario.mediaProbe,
         }),
         logSink: { write: (line) => scenario.logLines.push(line) },
+      }),
+    writeTopicsFile: (name, content) => {
+      const file = join(topicsDir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    },
+    removeTopicsFile: (name) => rmSync(join(topicsDir, name)),
+    topics: (command) =>
+      runTopics({
+        env: scenario.env,
+        topicsDir,
+        command,
+        ports: { wikipedia: scenario.wikipedia, clock: scenario.clock },
+        output: { write: (line) => scenario.logLines.push(line) },
       }),
     startApprover: async () => {
       approver ??= await openApprover({

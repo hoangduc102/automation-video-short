@@ -155,8 +155,32 @@ CREATE TABLE heartbeat (
 );
 `;
 
+/**
+ * Migration 2 adds `topic_sources`: the sources each Topic declares in `topics/*.yaml`, owned
+ * by YAML and rewritten by `topics sync` (ticket 04, operator decision of 19/11/2026). A Ready
+ * Topic has at least one declared source and a Source Snapshot for every one of them, and a
+ * new video binds the newest snapshot of each declared URL; snapshots of a URL removed from
+ * YAML stay for audit but are no longer bound. Existing snapshots are backfilled as declared
+ * sources so a database seeded before this migration keeps its Ready Topics.
+ */
+const SCHEMA_V2 = `
+CREATE TABLE topic_sources (
+  topic_id INTEGER NOT NULL REFERENCES topics(id),
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('wikipedia','excerpt')),
+  url TEXT NOT NULL,
+  PRIMARY KEY (topic_id, position),
+  UNIQUE (topic_id, url)
+);
+
+INSERT INTO topic_sources (topic_id, position, kind, url)
+SELECT f.topic_id, ROW_NUMBER() OVER (PARTITION BY f.topic_id ORDER BY f.first_id), k.kind, f.url
+FROM (SELECT topic_id, url, MIN(id) AS first_id FROM source_snapshots GROUP BY topic_id, url) f
+JOIN source_snapshots k ON k.id = f.first_id;
+`;
+
 /** Ordered schema migrations; `PRAGMA user_version` records how many have been applied. */
-const MIGRATIONS: readonly string[] = [SCHEMA_V1];
+const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
 
 /**
  * Applies every pending migration, each in its own write transaction (`BEGIN IMMEDIATE`, with

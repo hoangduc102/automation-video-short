@@ -264,6 +264,7 @@ describe('schema migrations', () => {
     'script_edits',
     'source_snapshots',
     'state_log',
+    'topic_sources',
     'topics',
     'usage_counters',
     'video_metric_snapshots',

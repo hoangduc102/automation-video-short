@@ -1,4 +1,5 @@
 import type { Db } from '../db/database.ts';
+import { bindSourcePack, READY_SOURCES_SQL } from '../db/topics.ts';
 import { insertCreatedVideo } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { Clock } from '../ports/clock.ts';
@@ -29,7 +30,7 @@ export function admitVideo(
       .prepare(
         `SELECT t.id FROM topics t
          WHERE t.status = 'ready' AND (t.cooldown_until IS NULL OR t.cooldown_until <= ?)
-           AND EXISTS (SELECT 1 FROM source_snapshots s WHERE s.topic_id = t.id)
+           AND ${READY_SOURCES_SQL}
          ORDER BY t.id LIMIT 1`,
       )
       .pluck()
@@ -42,11 +43,7 @@ export function admitVideo(
       targetSeconds: options.durationBuckets[0]!,
     });
     db.prepare(`UPDATE topics SET status = 'in_use' WHERE id = ?`).run(topicId);
-    // The Source Pack: the newest snapshot of each source URL of the Topic (ADR-0002).
-    db.prepare(
-      `INSERT INTO video_snapshots (video_id, snapshot_id)
-       SELECT ?, MAX(id) FROM source_snapshots WHERE topic_id = ? GROUP BY url`,
-    ).run(videoId, topicId);
+    bindSourcePack(db, videoId, topicId);
     return { videoId, topicId };
   });
 }
