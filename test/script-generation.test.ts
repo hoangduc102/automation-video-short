@@ -68,6 +68,8 @@ describe('script generation with Groq', () => {
     expect(scenario.llm.calls.map((call) => [call.purpose, call.model])).toEqual([
       ['brief', { provider: 'groq', model: 'openai/gpt-oss-120b' }],
       ['script', { provider: 'groq', model: 'openai/gpt-oss-120b' }],
+      ['verify', { provider: 'gemini', model: 'gemini-3.5-flash-lite' }],
+      ['policy', { provider: 'gemini', model: 'gemini-3.5-flash-lite' }],
     ]);
     expect(storedScript(scenario)).toMatchObject({ schema_version: 1 });
     expect(storedScript(scenario).scenes[0].data).toEqual({ value: 16, label: 'of 100 shoppers' });
@@ -151,9 +153,12 @@ describe('script generation with Groq', () => {
     await scenario.runOnce();
 
     const call = { provider: 'groq', model: 'openai/gpt-oss-120b', attempt: 1, latency_ms: 50, ok: 1, error: null };
+    const verifier = { ...call, provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens_in: 100, tokens_out: 200 };
     expect(llmCalls(scenario)).toEqual([
       { ...call, purpose: 'brief', tokens_in: 100, tokens_out: 200 },
       { ...call, purpose: 'script', tokens_in: 1234, tokens_out: 567 },
+      { ...verifier, purpose: 'verify' },
+      { ...verifier, purpose: 'policy' },
     ]);
     expect(videoRow(scenario)!.llm_model).toBe('openai/gpt-oss-120b');
   });
@@ -231,47 +236,63 @@ describe('script generation retries', () => {
     expect(scenario.llm.calls.filter((call) => call.purpose === 'script').every((call) => !/rejected/.test(call.user))).toBe(true);
   });
 
-  it('gives up at once, without waiting, when retry-after is longer than the backoff ceiling', async () => {
-    const { scenario } = await fixtureScenario();
+  it('leaves GROQ_MODEL at once, without waiting, when retry-after is longer than the backoff ceiling', async () => {
+    const { scenario, snapshotId } = await fixtureScenario();
     scenario.llm.reset();
-    scenario.llm.respond('brief', { error: new LlmError('transient', 'HTTP 429 tokens per day', { retryAfterMs: 3_600_000 }) });
+    scenario.llm.respond(
+      'brief',
+      { error: new LlmError('transient', 'HTTP 429 tokens per day', { retryAfterMs: 3_600_000 }) },
+      { output: cannedBrief() },
+    );
+    scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(snapshotId, 25)) });
 
     await scenario.runOnce();
 
-    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_LLM' });
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW', llm_model: 'gemini-3.5-flash-lite' });
     expect(scenario.clock.sleeps).toEqual([]);
-    expect(llmCalls(scenario)).toHaveLength(1);
-    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/retry-after 3600s/);
+    expect(llmCalls(scenario).filter((call) => call.purpose === 'brief').map((call) => [call.model, call.ok])).toEqual([
+      ['openai/gpt-oss-120b', 0],
+      ['gemini-3.5-flash-lite', 1],
+    ]);
+    expect(llmCalls(scenario)[0]!.error).toMatch(/tokens per day/);
   });
 
-  it('gives up after 3 transient retries', async () => {
-    const { scenario } = await fixtureScenario();
+  it('retries a transient error 3 times before leaving the model', async () => {
+    const { scenario, snapshotId } = await fixtureScenario();
     const busy = { error: new LlmError('transient', 'HTTP 503') };
     scenario.llm.reset();
-    scenario.llm.respond('brief', busy, busy, busy, busy, busy);
+    scenario.llm.respond('brief', busy, busy, busy, busy, { output: cannedBrief() });
+    scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(snapshotId, 25)) });
 
     await scenario.runOnce();
 
-    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_LLM' });
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW', llm_model: 'gemini-3.5-flash-lite' });
     expect(scenario.clock.sleeps).toEqual([2_000, 4_000, 8_000]);
-    expect(llmCalls(scenario).map((call) => [call.purpose, call.attempt, call.ok])).toEqual([
-      ['brief', 1, 0],
-      ['brief', 2, 0],
-      ['brief', 3, 0],
-      ['brief', 4, 0],
+    expect(llmCalls(scenario).filter((call) => call.purpose === 'brief').map((call) => [call.model, call.attempt, call.ok])).toEqual([
+      ['openai/gpt-oss-120b', 1, 0],
+      ['openai/gpt-oss-120b', 2, 0],
+      ['openai/gpt-oss-120b', 3, 0],
+      ['openai/gpt-oss-120b', 4, 0],
+      ['gemini-3.5-flash-lite', 5, 1],
     ]);
-    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/brief generation failed after 4 calls/);
   });
 
-  it('does not retry an authentication error', async () => {
+  it('does not retry an authentication error, and fails the video when every generator refuses', async () => {
     const { scenario } = await fixtureScenario();
+    const refused = { error: new LlmError('auth', 'Invalid API Key') };
     scenario.llm.reset();
-    scenario.llm.respond('brief', { error: new LlmError('auth', 'Invalid API Key') });
+    scenario.llm.respond('brief', refused, refused, refused);
 
     await scenario.runOnce();
 
     expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_LLM' });
-    expect(llmCalls(scenario)).toEqual([expect.objectContaining({ purpose: 'brief', ok: 0, error: expect.stringMatching(/Invalid API Key/) })]);
+    expect(llmCalls(scenario).map((call) => [call.model, call.ok])).toEqual([
+      ['openai/gpt-oss-120b', 0],
+      ['gemini-3.5-flash-lite', 0],
+      ['openai/gpt-oss-20b', 0],
+    ]);
+    expect(llmCalls(scenario)[0]!.error).toMatch(/Invalid API Key/);
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/brief generation failed after 3 calls: no usable model left/);
   });
 });
 

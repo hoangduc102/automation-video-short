@@ -22,19 +22,7 @@ export function admitVideo(
 ): { videoId: string; topicId: number } | null {
   const now = clock.now().toISOString();
   return writeTransaction(db, () => {
-    const placeholders = SCRIPTING_STATES.map(() => '?').join(', ');
-    const drafting = db.prepare(`SELECT 1 FROM videos WHERE state IN (${placeholders}) LIMIT 1`).get(...SCRIPTING_STATES);
-    if (drafting) return null;
-
-    const topicId = db
-      .prepare(
-        `SELECT t.id FROM topics t
-         WHERE t.status = 'ready' AND (t.cooldown_until IS NULL OR t.cooldown_until <= ?)
-           AND ${READY_SOURCES_SQL}
-         ORDER BY t.id LIMIT 1`,
-      )
-      .pluck()
-      .get(now) as number | undefined;
+    const topicId = admissibleTopic(db, now);
     if (topicId === undefined) return null;
 
     const videoId = insertCreatedVideo(db, clock, random, {
@@ -46,4 +34,29 @@ export function admitVideo(
     bindSourcePack(db, videoId, topicId);
     return { videoId, topicId };
   });
+}
+
+/**
+ * Whether admission would admit a video now, without admitting it: the run checks this
+ * before spending LLM requests on the startup health check. `admitVideo` decides again
+ * inside its transaction.
+ */
+export function canAdmit(db: Db, clock: Clock): boolean {
+  return admissibleTopic(db, clock.now().toISOString()) !== undefined;
+}
+
+/** The Topic the next video would use, or undefined when the rules admit none. */
+function admissibleTopic(db: Db, now: string): number | undefined {
+  const placeholders = SCRIPTING_STATES.map(() => '?').join(', ');
+  const drafting = db.prepare(`SELECT 1 FROM videos WHERE state IN (${placeholders}) LIMIT 1`).get(...SCRIPTING_STATES);
+  if (drafting) return undefined;
+  return db
+    .prepare(
+      `SELECT t.id FROM topics t
+       WHERE t.status = 'ready' AND (t.cooldown_until IS NULL OR t.cooldown_until <= ?)
+         AND ${READY_SOURCES_SQL}
+       ORDER BY t.id LIMIT 1`,
+    )
+    .pluck()
+    .get(now) as number | undefined;
 }

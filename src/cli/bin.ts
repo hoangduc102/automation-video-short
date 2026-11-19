@@ -7,7 +7,9 @@ import { parseEnv } from 'node:util';
 import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
 import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
+import { GeminiLlmClient } from '../adapters/gemini-http.ts';
 import { GroqLlmClient } from '../adapters/groq-http.ts';
+import { ProviderRouterLlmClient } from '../adapters/llm-router.ts';
 import { bundleRemotionProject, RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
 import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
@@ -87,7 +89,14 @@ async function main(argv: string[]): Promise<number> {
       const outcome = await runOnce({
         env,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
-        workPorts: (config) => workPorts(config, new GroqLlmClient({ apiKey: config.llm.groqApiKey })),
+        workPorts: (config) =>
+          workPorts(
+            config,
+            new ProviderRouterLlmClient({
+              groq: new GroqLlmClient({ apiKey: config.llm.groqApiKey }),
+              gemini: new GeminiLlmClient({ apiKey: config.llm.provider2Key }),
+            }),
+          ),
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
       });
       return outcome.exitCode;
@@ -123,7 +132,7 @@ function parseTopicsCommand(args: string[]): TopicsCommand | null {
 }
 
 /**
- * The working ports with the given LLM: Groq for `run-once` (ticket 05), the canned fixture
+ * The working ports with the given LLM: Groq and Gemini for `run-once` (ADR-0003), the canned fixture
  * answers for the smoke run, which has no secrets. TTS is still silent (ticket 10).
  */
 function workPorts(config: PipelineConfig, llm: LlmClient): WorkPorts {

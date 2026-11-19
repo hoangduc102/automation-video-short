@@ -16,7 +16,9 @@ import type { SourcePackEntry } from '../domain/source-pack.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { gate1Message, type ClaimSource } from '../gates/messages.ts';
 import type { PipelineContext } from './context.ts';
-import { generate } from './generation.ts';
+import { generate, type LlmContext } from '../llm/generation.ts';
+import { checkLayer2, layer2ModelsOf } from '../llm/layer2.ts';
+import type { ModelPool } from '../llm/models.ts';
 import { verifyLayer1 } from '../verification/layer1.ts';
 import { formatProblem } from '../verification/problem.ts';
 import { resendUnsentReviews } from './resend.ts';
@@ -26,14 +28,15 @@ import { resendUnsentReviews } from './resend.ts';
  * `SCRIPT_REVIEW` before the Gate 1 message is sent (ADR-0001). Any failure before Gate 1
  * ends in the Terminal State `FAILED_LLM` and returns the Topic (plan §10.1).
  *
- * Brief and script come from GROQ_MODEL with strict structured output and Zod validation;
- * the script must also fit its Duration Bucket and pass the Layer 1 Check against its Source
- * Pack, and anything that does not is fed back to the model (`generate`, plan §7.2), so a
- * drafted script has already passed Layer 1. Layer 2 and the provider fallback chain
- * (ticket 07) come later.
+ * Brief and script come from the run's generators in the ADR-0003 fallback order, with strict
+ * structured output and Zod validation. The script must also fit its Duration Bucket, pass
+ * the Layer 1 Check against its Source Pack and then Layer 2 (`verify` and `policy` on a
+ * cross-family verifier); anything that does not is fed back to the scriptwriter within the
+ * one fed-back retry budget of `generate` (plan §7.2), so a drafted script is already verified.
  */
-export async function scriptVideo(ctx: PipelineContext, videoId: string): Promise<void> {
+export async function scriptVideo(ctx: PipelineContext, videoId: string, models: ModelPool): Promise<void> {
   const { db, ports, report } = ctx;
+  const llm: LlmContext = { db, llm: ports.llm, clock: ports.clock, log: ctx.log, models };
   const clock = ports.clock;
   let state: VideoState = 'CREATED';
   const move = (to: VideoState) => {
@@ -52,7 +55,13 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
     const bounds = scriptBounds(video.target_seconds, ctx.config.ops);
 
     const brief = await report.step('brief', () =>
-      generate(ctx, videoId, { purpose: 'brief', schema: BriefSchema, schemaName: 'originality_brief', prompt: briefPrompt(topic, pack) }),
+      generate(llm, videoId, {
+        purpose: 'brief',
+        schema: BriefSchema,
+        schemaName: 'originality_brief',
+        prompt: briefPrompt(topic, pack),
+        candidates: models.generators(),
+      }),
     );
     writeTransaction(db, () => {
       setColumns(db, videoId, { brief_json: JSON.stringify(brief.output) });
@@ -60,12 +69,17 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
     });
 
     const script = await report.step('script', () =>
-      generate(ctx, videoId, {
+      generate(llm, videoId, {
         purpose: 'script',
         schema: GeneratedScriptSchema,
         schemaName: 'short_script',
         prompt: scriptPrompt(topic, brief.output, pack, bounds),
-        problems: (output) => scriptProblems(output, pack, bounds),
+        candidates: models.generators(),
+        problems: async (output) => {
+          const layer1 = scriptProblems(output, pack, bounds);
+          if (layer1.length > 0) return layer1;
+          return (await checkLayer2(llm, videoId, output, pack)).map(formatProblem);
+        },
       }),
     );
     writeTransaction(db, () => {
@@ -75,7 +89,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
       move('SCRIPT_DRAFTED');
     });
 
-    // Layer 1 ran inside `generate`; Layer 2 verification runs here (ticket 07).
+    // Layer 1 and Layer 2 both passed inside `generate`.
     move('SCRIPT_VERIFIED');
   } catch (error) {
     failBeforeGate1(ctx, videoId, state, error);
@@ -104,7 +118,7 @@ export async function sendGate1(ctx: PipelineContext, videoId: string, nonce: st
     brief: JSON.parse(video.brief_json!) as Brief,
     script: scriptOf(video),
     sources: claimSources(ctx, videoId),
-    generatorModel: video.llm_model ?? 'unknown',
+    models: layer2ModelsOf(db, videoId),
     nonce,
   });
   try {
@@ -156,7 +170,8 @@ function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly Sou
   return {
     system:
       'Write a YouTube Shorts script as JSON (schema_version 1). Every claim cites a snapshot_id from ' +
-      'the Source Pack and quotes it verbatim. The hook is spoken first and is never repeated at the start ' +
+      'the Source Pack and quotes it verbatim; attribute intent to a company or person only when the source ' +
+      'says so. The hook is spoken first and is never repeated at the start ' +
       "of the first scene. Give each scene's data as leaves: a dot path such as bars.0.label and its value.",
     user:
       `Topic: ${topic.title}\n[target_seconds:${bounds.targetSeconds}]\n` +

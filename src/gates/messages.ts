@@ -1,4 +1,5 @@
 import type { Brief, Script } from '../domain/script.ts';
+import type { Layer2Models } from '../llm/layer2.ts';
 import type { ReplyMarkup } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { button, GateAction } from './callback-data.ts';
@@ -15,8 +16,9 @@ export interface ClaimSource {
 
 /**
  * Gate 1 (Script Review), thin version for the walking skeleton: brief, hook, scenes, claim
- * table with quotes and URLs, Angle Type, Structure Template and the generator model. The
- * Edit button, similarity warnings and the 4096-character split arrive in ticket 08.
+ * table with quotes and URLs, Angle Type, Structure Template, the generator and verifier
+ * models, and the "verifier không độc lập" warning when they share a Model Family (ADR-0003).
+ * The Edit button, similarity warnings and the 4096-character split arrive in ticket 08.
  */
 export function gate1Message(input: {
   videoId: string;
@@ -24,9 +26,10 @@ export function gate1Message(input: {
   brief: Brief;
   script: Script;
   sources: readonly ClaimSource[];
-  generatorModel: string;
+  models: Layer2Models;
   nonce: string;
 }): { text: string; replyMarkup: ReplyMarkup } {
+  const { models } = input;
   const { brief, script } = input;
   const head = [
     `<b>Cổng 1 · Duyệt kịch bản</b>`,
@@ -55,7 +58,8 @@ export function gate1Message(input: {
   const foot = [
     '',
     `Góc nhìn: ${field(script.angle_type, 60)} · Khuôn: ${field(script.structure_id, 60)}`,
-    `Generator: ${field(input.generatorModel, 80)} · ${script.target_seconds}s`,
+    `Generator: ${field(models.generator ?? 'không rõ', 80)} · Verifier: ${field(models.verifiers.join(', ') || 'không có', 160)} · ${script.target_seconds}s`,
+    ...(models.verifiers.length > 0 && !models.independent ? ['⚠️ verifier không độc lập: cùng họ model với generator'] : []),
   ];
   return {
     text: joinWithinLimit(head, body, foot, MESSAGE_LIMIT),

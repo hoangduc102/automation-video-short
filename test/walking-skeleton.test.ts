@@ -54,6 +54,8 @@ describe('walking skeleton: admission to Gate 1', () => {
     expect(db.prepare(`SELECT purpose, ok FROM llm_calls ORDER BY id`).all()).toEqual([
       { purpose: 'brief', ok: 1 },
       { purpose: 'script', ok: 1 },
+      { purpose: 'verify', ok: 1 },
+      { purpose: 'policy', ok: 1 },
     ]);
     expect(stateLog(scenario)).toEqual([
       '∅ → CREATED',
@@ -449,7 +451,7 @@ describe('walking skeleton: robustness', () => {
     expect(gate1.text).toMatch(/…/);
     // The header and the closing line survive; only middle lines are dropped.
     expect(gate1.text.startsWith('<b>Cổng 1 · Duyệt kịch bản</b>')).toBe(true);
-    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · 25s$/);
+    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · Verifier: gemini-3.5-flash-lite · 25s$/);
     for (const tag of ['b', 'code']) {
       expect(gate1.text.split(`<${tag}>`).length).toBe(gate1.text.split(`</${tag}>`).length);
     }
@@ -551,7 +553,7 @@ describe('walking skeleton: approver restarts and failures', () => {
 
     const gate1 = scenario.telegram.messages.find((message) => message.replyMarkup)!;
     expect(gate1.text.length).toBeLessThanOrEqual(4096);
-    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · 25s$/);
+    expect(gate1.text).toMatch(/Generator: openai\/gpt-oss-120b · Verifier: gemini-3.5-flash-lite · 25s$/);
   });
 
   it('keeps the Gate 2 caption within 1024 characters even with very long tags', async () => {

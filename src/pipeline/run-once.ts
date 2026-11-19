@@ -11,7 +11,8 @@ import { createLogger, describeError, secretsFromEnv, type LogSink, type Logger 
 import type { TelegramClient } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
-import { admitVideo } from './admission.ts';
+import { checkModelHealth } from '../llm/health.ts';
+import { admitVideo, canAdmit } from './admission.ts';
 import type { CorePorts, PipelineContext, WorkPorts } from './context.ts';
 import { nextVideoToProduce, produceVideo, resendUnsentGate2 } from './production.ts';
 import { RunReport } from './run-report.ts';
@@ -35,8 +36,8 @@ export interface RunOutcome {
 /**
  * One `pipeline` run, in the order of the spec: Run Lock → migrations → configuration →
  * resend Gate 1 messages never sent → at most one unit of work (produce one approved video
- * first, otherwise admit and script one new video) → run report → exit. Startup recovery,
- * sweeps and health checks arrive in later tickets.
+ * first, otherwise LLM health check, then admit and script one new video) → run report →
+ * exit. Startup recovery and sweeps arrive in later tickets.
  */
 export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
   const { env, ports } = deps;
@@ -101,10 +102,20 @@ async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
   await resendUnsentGate2(ctx);
   const approved = nextVideoToProduce(ctx);
   if (approved !== undefined) return produceVideo(ctx, approved);
+  // The LLM health check costs requests, so it runs only when a video would be admitted,
+  // and before admission, so a provider problem never creates a video (ticket 07).
+  if (!canAdmit(ctx.db, ctx.ports.clock)) return;
+  const health = await ctx.report.step('llm health', () => checkModelHealth(ctx.ports.llm, ctx.config.llm));
+  for (const alert of health.alerts) {
+    ctx.log.warn(alert);
+    ctx.report.note(ctx.log.redact(alert));
+  }
+  if (health.pool === null) return;
+  const models = health.pool;
   const admitted = await ctx.report.step('admission', () =>
     admitVideo(ctx.db, ctx.ports.clock, ctx.ports.random, { durationBuckets: ctx.config.ops.durationBuckets }),
   );
-  if (admitted !== null) await scriptVideo(ctx, admitted.videoId);
+  if (admitted !== null) await scriptVideo(ctx, admitted.videoId, models);
 }
 
 /** Best effort: the failure is already logged, and Telegram may be what failed. */
