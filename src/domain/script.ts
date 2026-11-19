@@ -5,6 +5,16 @@ import { z } from 'zod';
  * per ADR-0010). Word and scene bounds per Duration Bucket live in duration-bucket.ts;
  * component rules arrive with ticket 12. Zod proves shape, never truth.
  */
+/** Length limits of plan §7.3. Zod enforces the title, headline and tag limits; Layer 1 the rest. */
+export const SCRIPT_LIMITS = {
+  titleChars: 70,
+  headlineChars: 35,
+  tags: 8,
+  hookWords: 14,
+  /** A chart label in a scene's `data` (any leaf named `label`). */
+  labelChars: 15,
+} as const;
+
 export const BriefSchema = z.object({
   thesis: z.string().min(1),
   mechanism: z.string().min(1),
@@ -31,7 +41,7 @@ export type Claim = z.infer<typeof ClaimSchema>;
 export const SceneSchema = z.object({
   id: z.number().int().positive(),
   narration: z.string().min(1),
-  headline: z.string().min(1).max(35),
+  headline: z.string().min(1).max(SCRIPT_LIMITS.headlineChars),
   component: z.string().min(1),
   data: z.record(z.string(), z.unknown()),
   claim_ids: z.array(z.string()),
@@ -44,11 +54,11 @@ const youtubeText = () => z.string().regex(NO_ANGLE_BRACKETS, 'must not contain 
 
 export const ScriptSchema = z.object({
   schema_version: z.literal(1),
-  title: youtubeText().min(1).max(70),
+  title: youtubeText().min(1).max(SCRIPT_LIMITS.titleChars),
   hook: z.string().min(1),
   closing_question: z.string().min(1),
   description: youtubeText(),
-  tags: z.array(youtubeText()).max(8),
+  tags: z.array(youtubeText()).max(SCRIPT_LIMITS.tags),
   angle_type: z.string().min(1),
   structure_id: z.string().min(1),
   target_seconds: z.number().int().positive(),

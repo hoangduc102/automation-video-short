@@ -437,7 +437,7 @@ describe('walking skeleton: robustness', () => {
     for (let i = 3; i <= 80; i++) {
       script.claims.push({ ...script.claims[1]!, id: `c${i}`, text: `Claim number ${i} <with> & markup`, source_quote: longQuote });
     }
-    script.scenes.forEach((scene, i) => (scene.headline = `Scene ${i + 1} <b>old</b> & co`));
+    script.scenes.forEach((scene, i) => (scene.headline = `Scene ${'ABCD'[i]} <b>old</b> & co`));
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
     scenario.llm.respond('script', { output: toGeneratedScript(script) });

@@ -57,7 +57,8 @@ describe('script generation with Groq', () => {
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
     const script = cannedScript(snapshotId, 25);
-    script.scenes[1]!.data = { bars: [{ label: 'Small', value: 16 }, { label: 'Middle', value: 40 }] };
+    // Figures on screen must map to a claim (Layer 1): c1 quotes "16 of 100 shoppers".
+    script.scenes[1]!.data = { bars: [{ label: 'Small', value: 16 }, { label: 'All', value: 100 }] };
     scenario.llm.respond('script', { output: toGeneratedScript(script) });
 
     const outcome = await scenario.runOnce();
@@ -73,7 +74,7 @@ describe('script generation with Groq', () => {
     expect(storedScript(scenario).scenes[1].data).toEqual({
       bars: [
         { label: 'Small', value: 16 },
-        { label: 'Middle', value: 40 },
+        { label: 'All', value: 100 },
       ],
     });
   });
@@ -81,13 +82,13 @@ describe('script generation with Groq', () => {
   it('accepts data keys that share a name with built-in object properties', async () => {
     const { scenario, snapshotId } = await fixtureScenario();
     const script = cannedScript(snapshotId, 25);
-    script.scenes[1]!.data = { toString: 'label', valueOf: { amount: 3 } };
+    script.scenes[1]!.data = { toString: 'label', valueOf: { amount: 16 } };
     scenario.llm.respond('script', { output: toGeneratedScript(script) });
 
     await scenario.runOnce();
 
     expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW' });
-    expect(storedScript(scenario).scenes[1].data).toEqual({ toString: 'label', valueOf: { amount: 3 } });
+    expect(storedScript(scenario).scenes[1].data).toEqual({ toString: 'label', valueOf: { amount: 16 } });
   });
 
   it("feeds a script outside the Duration Bucket's word bounds back to the model and keeps the corrected one", async () => {

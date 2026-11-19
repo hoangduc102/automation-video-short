@@ -8,6 +8,7 @@ import {
   scriptOf,
   setColumns,
 } from '../db/videos.ts';
+import { loadSourcePack } from '../db/source-pack.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
@@ -15,13 +16,8 @@ import type { VideoState } from '../domain/video-states.ts';
 import { gate1Message, type ClaimSource } from '../gates/messages.ts';
 import type { PipelineContext } from './context.ts';
 import { generate } from './generation.ts';
+import { formatProblem, verifyLayer1, type SourcePackEntry } from '../verification/layer1.ts';
 import { resendUnsentReviews } from './resend.ts';
-
-interface SourcePackEntry {
-  id: number;
-  url: string;
-  text: string;
-}
 
 /**
  * Takes a `CREATED` video to Gate 1: Originality Brief, script, verification, then
@@ -29,9 +25,10 @@ interface SourcePackEntry {
  * ends in the Terminal State `FAILED_LLM` and returns the Topic (plan §10.1).
  *
  * Brief and script come from GROQ_MODEL with strict structured output and Zod validation;
- * the script must also fit its Duration Bucket and cite only its Source Pack, and anything
- * that does not is fed back to the model (`generate`, plan §7.2). Layer 1 and Layer 2
- * (tickets 06, 07) and the provider fallback chain (ticket 07) come later.
+ * the script must also fit its Duration Bucket and pass the Layer 1 Check against its Source
+ * Pack, and anything that does not is fed back to the model (`generate`, plan §7.2), so a
+ * drafted script has already passed Layer 1. Layer 2 and the provider fallback chain
+ * (ticket 07) come later.
  */
 export async function scriptVideo(ctx: PipelineContext, videoId: string): Promise<void> {
   const { db, ports, report } = ctx;
@@ -49,7 +46,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
       title: string;
       angle_seed: string | null;
     };
-    const pack = sourcePack(ctx, videoId);
+    const pack = loadSourcePack(db, videoId);
     const bounds = scriptBounds(video.target_seconds, ctx.config.ops);
 
     const brief = await report.step('brief', () =>
@@ -76,7 +73,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
       move('SCRIPT_DRAFTED');
     });
 
-    // Layer 1 and Layer 2 verification run here (tickets 06, 07).
+    // Layer 1 ran inside `generate`; Layer 2 verification runs here (ticket 07).
     move('SCRIPT_VERIFIED');
   } catch (error) {
     failBeforeGate1(ctx, videoId, state, error);
@@ -130,15 +127,6 @@ export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
   });
 }
 
-function sourcePack(ctx: PipelineContext, videoId: string): SourcePackEntry[] {
-  return ctx.db
-    .prepare(
-      `SELECT s.id, s.url, s.text FROM video_snapshots v JOIN source_snapshots s ON s.id = v.snapshot_id
-       WHERE v.video_id = ? ORDER BY s.id`,
-    )
-    .all(videoId) as SourcePackEntry[];
-}
-
 function claimSources(ctx: PipelineContext, videoId: string): ClaimSource[] {
   return ctx.db
     .prepare(
@@ -175,25 +163,17 @@ function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly Sou
   };
 }
 
-/** What the scriptwriter is told to fix: fit to the Duration Bucket and Source Pack integrity. */
+/**
+ * What the scriptwriter is told to fix: fit to the Duration Bucket, then the Layer 1 Check.
+ * Both share the fed-back retry budget of `generate` (ticket 06 operator decision).
+ */
 function scriptProblems(script: Script, pack: readonly SourcePackEntry[], bounds: ScriptBounds): string[] {
   const problems: string[] = [];
   if (script.target_seconds !== bounds.targetSeconds) {
     problems.push(`target_seconds is ${script.target_seconds} but the video was assigned ${bounds.targetSeconds}`);
   }
   problems.push(...boundsProblems(script, bounds));
-  const snapshotIds = new Set(pack.map((entry) => entry.id));
-  const claimIds = new Set(script.claims.map((claim) => claim.id));
-  for (const claim of script.claims) {
-    if (!snapshotIds.has(claim.snapshot_id)) {
-      problems.push(`claim ${claim.id} cites snapshot ${claim.snapshot_id}, which is not in the Source Pack`);
-    }
-  }
-  for (const scene of script.scenes) {
-    for (const claimId of scene.claim_ids) {
-      if (!claimIds.has(claimId)) problems.push(`scene ${scene.id} references unknown claim ${claimId}`);
-    }
-  }
+  problems.push(...verifyLayer1(script, pack).map(formatProblem));
   return problems;
 }
 
