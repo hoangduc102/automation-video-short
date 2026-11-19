@@ -118,7 +118,8 @@ export function unflattenData(leaves: readonly DataLeaf[]): Record<string, unkno
     for (const [i, segment] of segments.entries()) {
       const key = Array.isArray(node) ? Number(segment) : segment;
       const last = i === segments.length - 1;
-      const existing = (node as Record<string | number, unknown>)[key];
+      // Own properties only, so a key such as `toString` is not mistaken for an existing one.
+      const existing = Object.hasOwn(node, key) ? (node as Record<string | number, unknown>)[key] : undefined;
       if (last) {
         if (existing !== undefined) throw new Error(`data path "${path}" is given twice or conflicts with another path`);
         (node as Record<string | number, unknown>)[key] = value;
@@ -151,14 +152,19 @@ function assertDense(node: unknown, path: string): void {
   }
 }
 
-/** The leaves of a scene's `data`; the inverse of unflattenData. */
+/**
+ * The leaves of a scene's `data`; the inverse of unflattenData. Throws for what leaves cannot
+ * carry (booleans, null, a nested empty array or object) rather than dropping it silently.
+ */
 export function flattenData(data: Record<string, unknown>): DataLeaf[] {
   const leaves: DataLeaf[] = [];
   const walk = (value: unknown, path: string) => {
     if (typeof value === 'string' || typeof value === 'number') leaves.push({ path, value });
-    else if (Array.isArray(value)) value.forEach((item, i) => walk(item, `${path}.${i}`));
-    else if (typeof value === 'object' && value !== null) for (const [key, child] of Object.entries(value)) walk(child, path === '' ? key : `${path}.${key}`);
-    else throw new Error(`data at "${path}" is ${String(value)}; only strings and numbers are allowed`);
+    else if (typeof value === 'object' && value !== null) {
+      const entries = Object.entries(value);
+      if (entries.length === 0 && path !== '') throw new Error(`data at "${path}" is empty; leaves cannot express an empty container`);
+      for (const [key, child] of entries) walk(child, path === '' ? key : `${path}.${key}`);
+    } else throw new Error(`data at "${path}" is ${String(value)}; only strings and numbers are allowed`);
   };
   walk(data, '');
   return leaves;

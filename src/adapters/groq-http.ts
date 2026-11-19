@@ -21,7 +21,6 @@ const MODEL_GONE_CODES = new Set(['model_not_found', 'model_decommissioned']);
 export interface GroqLlmClientOptions {
   apiKey: string;
   fetch?: typeof fetch;
-  baseUrl?: string;
 }
 
 interface ChatCompletion {
@@ -39,12 +38,10 @@ interface ChatCompletion {
 export class GroqLlmClient implements LlmClient {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
-  readonly #baseUrl: string;
 
   constructor(options: GroqLlmClientOptions) {
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
-    this.#baseUrl = options.baseUrl ?? BASE_URL;
   }
 
   async generateJSON<T>(request: LlmRequest<T>): Promise<LlmResult<T>> {
@@ -130,7 +127,7 @@ export class GroqLlmClient implements LlmClient {
   async #send(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
     let response: Response;
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+      response = await this.#fetch(`${BASE_URL}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${this.#apiKey}`,

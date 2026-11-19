@@ -20,7 +20,7 @@ const ENFORCED_IN_CODE = new Set([
   'multipleOf',
 ]);
 
-export class StrictSchemaError extends Error {
+class StrictSchemaError extends Error {
   constructor(path: string, problem: string) {
     super(`schema at ${path || '<root>'} cannot be sent in strict mode: ${problem}`);
     this.name = 'StrictSchemaError';

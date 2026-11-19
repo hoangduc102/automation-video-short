@@ -9,7 +9,7 @@ import {
   setColumns,
 } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
-import { boundsProblems, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
+import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { gate1Message, type ClaimSource } from '../gates/messages.ts';
@@ -163,7 +163,6 @@ function briefPrompt(topic: { title: string; angle_seed: string | null }, pack: 
 }
 
 function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly SourcePackEntry[], bounds: ScriptBounds) {
-  const scenes = bounds.minScenes === bounds.maxScenes ? `${bounds.minScenes}` : `${bounds.minScenes} to ${bounds.maxScenes}`;
   return {
     system:
       'Write a YouTube Shorts script as JSON (schema_version 1). Every claim cites a snapshot_id from ' +
@@ -171,7 +170,7 @@ function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly Sou
       "of the first scene. Give each scene's data as leaves: a dot path such as bars.0.label and its value.",
     user:
       `Topic: ${topic.title}\n[target_seconds:${bounds.targetSeconds}]\n` +
-      `Use ${scenes} scenes. The hook and all scene narrations together have ${bounds.minWords} to ` +
+      `Use ${sceneRange(bounds)} scenes. The hook and all scene narrations together have ${bounds.minWords} to ` +
       `${bounds.maxWords} spoken words.\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
   };
 }
@@ -207,7 +206,7 @@ function failBeforeGate1(ctx: PipelineContext, videoId: string, state: VideoStat
     recordVideoError(db, ctx.log, videoId, error);
     return releaseTopicAfterLlmFailure(db, getVideo(db, videoId).topic_id);
   });
-  // The run report is the operator's alert (plan §7.2: "báo Telegram").
+  // The run report, sent to Telegram after every run, is the operator's alert (plan §7.2).
   ctx.report.video(videoId, 'FAILED_LLM');
   ctx.report.note(`Lỗi: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
   if (topic?.status === 'blocked') ctx.report.note(`Topic ${topic.slug} đã chuyển sang blocked sau 3 lần lỗi`);

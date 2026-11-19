@@ -56,9 +56,18 @@ export function scriptBounds(targetSeconds: number, rate: SpeechRate): ScriptBou
   };
 }
 
-/** Words as TTS speaks them: whitespace-separated tokens holding a letter or a digit. */
+/**
+ * Words as TTS speaks them: tokens separated by whitespace or a dash and holding a letter or
+ * a digit. A figure such as "$1,299" counts as one word although it is spoken as several;
+ * Elastic Duration Fitting (ticket 10) absorbs that drift.
+ */
 export function countWords(text: string): number {
-  return text.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+  return text.split(/[\s–—]+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+}
+
+/** The allowed scene count in words: "exactly 4" or "4 to 5". */
+export function sceneRange(bounds: ScriptBounds): string {
+  return bounds.minScenes === bounds.maxScenes ? `exactly ${bounds.minScenes}` : `${bounds.minScenes} to ${bounds.maxScenes}`;
 }
 
 /** Why a script does not fit its bucket; empty when it fits. */
@@ -66,8 +75,7 @@ export function boundsProblems(script: Script, bounds: ScriptBounds): string[] {
   const problems: string[] = [];
   const scenes = script.scenes.length;
   if (scenes < bounds.minScenes || scenes > bounds.maxScenes) {
-    const allowed = bounds.minScenes === bounds.maxScenes ? `exactly ${bounds.minScenes}` : `${bounds.minScenes} to ${bounds.maxScenes}`;
-    problems.push(`the script has ${scenes} scenes; a ${bounds.targetSeconds}s video needs ${allowed}`);
+    problems.push(`the script has ${scenes} scenes; a ${bounds.targetSeconds}s video needs ${sceneRange(bounds)}`);
   }
   const words = narrationOf(script).reduce((sum, text) => sum + countWords(text), 0);
   if (words < bounds.minWords || words > bounds.maxWords) {

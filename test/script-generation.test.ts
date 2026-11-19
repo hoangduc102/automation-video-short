@@ -78,6 +78,18 @@ describe('script generation with Groq', () => {
     });
   });
 
+  it('accepts data keys that share a name with built-in object properties', async () => {
+    const { scenario, snapshotId } = await fixtureScenario();
+    const script = cannedScript(snapshotId, 25);
+    script.scenes[1]!.data = { toString: 'label', valueOf: { amount: 3 } };
+    scenario.llm.respond('script', { output: toGeneratedScript(script) });
+
+    await scenario.runOnce();
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW' });
+    expect(storedScript(scenario).scenes[1].data).toEqual({ toString: 'label', valueOf: { amount: 3 } });
+  });
+
   it("feeds a script outside the Duration Bucket's word bounds back to the model and keeps the corrected one", async () => {
     const { scenario, snapshotId } = await fixtureScenario({ DURATION_BUCKETS: '35,25,50' });
     scenario.llm.respond(
@@ -216,6 +228,19 @@ describe('script generation retries', () => {
     ]);
     // A retry after a transient error resends the same request, without feedback.
     expect(scenario.llm.calls.filter((call) => call.purpose === 'script').every((call) => !/rejected/.test(call.user))).toBe(true);
+  });
+
+  it('gives up at once, without waiting, when retry-after is longer than the backoff ceiling', async () => {
+    const { scenario } = await fixtureScenario();
+    scenario.llm.reset();
+    scenario.llm.respond('brief', { error: new LlmError('transient', 'HTTP 429 tokens per day', { retryAfterMs: 3_600_000 }) });
+
+    await scenario.runOnce();
+
+    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_LLM' });
+    expect(scenario.clock.sleeps).toEqual([]);
+    expect(llmCalls(scenario)).toHaveLength(1);
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/retry-after 3600s/);
   });
 
   it('gives up after 3 transient retries', async () => {

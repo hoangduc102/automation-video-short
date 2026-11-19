@@ -4,9 +4,13 @@ import { LlmError, type LlmPurpose, type LlmResult } from '../ports/llm.ts';
 import type { PipelineContext } from './context.ts';
 
 /** Retries per failure class (plan §7.2): transient errors back off, schema errors are fed back. */
-export const MAX_TRANSIENT_RETRIES = 3;
-export const MAX_FEEDBACK_RETRIES = 3;
+const MAX_TRANSIENT_RETRIES = 3;
+const MAX_FEEDBACK_RETRIES = 3;
 const BACKOFF_BASE_MS = 2_000;
+/**
+ * Longest wait inside one run, which holds the Run Lock. A longer `retry-after` (a daily
+ * quota, say) cannot clear in time, so the call gives up instead of retrying in vain.
+ */
 const BACKOFF_MAX_MS = 60_000;
 
 export interface Generation<T> {
@@ -27,24 +31,44 @@ export class GenerationError extends Error {
   }
 }
 
+interface CallRecord {
+  provider: string;
+  model: string;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  latencyMs: number | null;
+  /** Null when the answer was accepted. */
+  error: string | null;
+}
+
 /**
  * One structured-output result from GROQ_MODEL for the video, recording every call in
  * `llm_calls` with its attempt number, tokens, latency and outcome (plan §7.2, story 30):
  *
  * - a transient error backs off (the provider's `retry-after` when longer) up to 3 times;
  * - a schema error, or a problem found by `problems`, is fed back to the model up to 3 times;
- * - any other error, or a spent budget, throws a GenerationError.
+ * - any other error, a `retry-after` beyond the backoff ceiling, or a spent budget throws a
+ *   GenerationError.
  *
  * The two budgets are separate, so a rate limit never uses up a chance to fix the answer.
  */
 export async function generate<T>(ctx: PipelineContext, videoId: string, generation: Generation<T>): Promise<LlmResult<T>> {
   const { purpose, schema, schemaName, prompt } = generation;
   const model = { provider: 'groq' as const, model: ctx.config.llm.groqModel };
-  const record = ctx.db.prepare(
+  const insert = ctx.db.prepare(
     `INSERT INTO llm_calls (video_id, purpose, provider, model, attempt, tokens_in, tokens_out, latency_ms, ok, error, at)
      VALUES (@videoId, @purpose, @provider, @model, @attempt, @tokensIn, @tokensOut, @latencyMs, @ok, @error, @at)`,
   );
-  const redacted = (text: string) => ctx.log.redact(text).slice(0, 2000);
+  const record = (attempt: number, at: string, call: CallRecord) =>
+    insert.run({
+      videoId,
+      purpose,
+      attempt,
+      at,
+      ...call,
+      ok: call.error === null ? 1 : 0,
+      error: call.error === null ? null : ctx.log.redact(call.error).slice(0, 2000),
+    });
   let transientRetries = 0;
   let feedbackRetries = 0;
   let feedback: readonly string[] = [];
@@ -56,44 +80,39 @@ export async function generate<T>(ctx: PipelineContext, videoId: string, generat
       result = await ctx.ports.llm.generateJSON({ purpose, model, schema, schemaName, system: prompt.system, user });
     } catch (error) {
       const details = error instanceof LlmError ? error.details : {};
-      record.run({
-        videoId,
-        purpose,
+      record(attempt, at, {
         ...model,
-        attempt,
         tokensIn: details.tokensIn ?? null,
         tokensOut: details.tokensOut ?? null,
         latencyMs: details.latencyMs ?? null,
-        ok: 0,
-        error: redacted(describeError(error)),
-        at,
+        error: describeError(error),
       });
+      const reason = error instanceof Error ? error.message : String(error);
       const kind = error instanceof LlmError ? error.kind : 'other';
       if (kind === 'transient' && transientRetries < MAX_TRANSIENT_RETRIES) {
+        if ((details.retryAfterMs ?? 0) > BACKOFF_MAX_MS) {
+          const seconds = Math.ceil(details.retryAfterMs! / 1000);
+          throw new GenerationError(purpose, attempt, `${reason} (retry-after ${seconds}s is too long to wait)`, error);
+        }
         transientRetries++;
         await ctx.ports.clock.sleep(backoffMs(transientRetries, details.retryAfterMs));
         continue;
       }
       if (kind === 'schema' && feedbackRetries < MAX_FEEDBACK_RETRIES) {
         feedbackRetries++;
-        feedback = [(error as LlmError).message];
+        feedback = [reason];
         continue;
       }
-      throw new GenerationError(purpose, attempt, error instanceof Error ? error.message : String(error), error);
+      throw new GenerationError(purpose, attempt, reason, error);
     }
     const problems = generation.problems?.(result.output) ?? [];
-    record.run({
-      videoId,
-      purpose,
+    record(attempt, at, {
       provider: result.provider,
       model: result.model,
-      attempt,
       tokensIn: result.tokensIn,
       tokensOut: result.tokensOut,
       latencyMs: result.latencyMs,
-      ok: problems.length === 0 ? 1 : 0,
-      error: problems.length === 0 ? null : redacted(`rejected: ${problems.join('; ')}`),
-      at,
+      error: problems.length === 0 ? null : `rejected: ${problems.join('; ')}`,
     });
     if (problems.length === 0) return result;
     if (feedbackRetries >= MAX_FEEDBACK_RETRIES) throw new GenerationError(purpose, attempt, problems.join('; '));
@@ -103,7 +122,7 @@ export async function generate<T>(ctx: PipelineContext, videoId: string, generat
 }
 
 function backoffMs(retry: number, retryAfterMs: number | undefined): number {
-  return Math.min(BACKOFF_MAX_MS, Math.max(retryAfterMs ?? 0, BACKOFF_BASE_MS * 2 ** (retry - 1)));
+  return Math.max(retryAfterMs ?? 0, BACKOFF_BASE_MS * 2 ** (retry - 1));
 }
 
 function withFeedback(user: string, problems: readonly string[]): string {
