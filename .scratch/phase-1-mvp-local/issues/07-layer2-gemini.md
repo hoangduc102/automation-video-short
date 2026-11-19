@@ -14,3 +14,11 @@
 - [ ] `verify` returns exactly the sent claim-ID set or counts as a failed attempt; unsupported claims regenerate, max 3.
 - [ ] Gate 1 message shows generator and verifier models.
 - [ ] Scenario tests cover each verifier-selection branch.
+
+## Comments
+
+### 2026-11-19: operator decision on fail_count for provider failures
+
+- Keep plan §10.1 and §7.2: every `FAILED_LLM` increments `topics.fail_count`, including failures caused by the provider (a revoked `GROQ_API_KEY` or a removed model, LlmError kinds `auth` and `model_unavailable`), and the third failure blocks the Topic.
+- So the startup health check in this ticket is the guard that keeps healthy Topics from being penalized. It must run before admission and stop the run without creating a video when no generator is usable (plan §7.2: "Cả hai thất bại thì dừng lượt, không tạo video", both failing means stop the run and create no video).
+- `GroqLlmClient.healthCheck` already exists from ticket 05 (`src/adapters/groq-http.ts`) but nothing calls it yet.

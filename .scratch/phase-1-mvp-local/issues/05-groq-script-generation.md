@@ -39,6 +39,6 @@
 
 **Open questions for the operator**
 
-- Plan §10.1 and §7.2 add `fail_count++` on every `FAILED_LLM`, so a revoked key or a removed model also counts against a healthy Topic (blocked after 3 runs). The startup health check of ticket 07 is the planned guard; it is not wired yet.
-- Ticket 06 adds a "max 3" regeneration loop for Layer 1. If it wraps this one, a script could take up to ~16 calls against Groq's 8,000 tokens per minute; settle the budget before 06.
+- Plan §10.1 and §7.2 add `fail_count++` on every `FAILED_LLM`, so a revoked key or a removed model also counts against a healthy Topic (blocked after 3 runs). **Decided 2026-11-19: keep the plan.** The startup health check of ticket 07 is the guard (recorded on ticket 07).
+- Ticket 06 adds a "max 3" regeneration loop for Layer 1. If it wraps this one, a script could take up to ~16 calls against Groq's 8,000 tokens per minute. **Decided 2026-11-19: one shared budget of 3** (recorded on ticket 06).
 - `countWords` counts a figure such as "$1,299" as one word; Elastic Duration Fitting (ticket 10) has to absorb that.
