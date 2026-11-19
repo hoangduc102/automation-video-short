@@ -1,5 +1,4 @@
 import type { Brief, Script } from '../domain/script.ts';
-import type { Layer2Models } from '../llm/layer2.ts';
 import type { ReplyMarkup } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { button, GateAction } from './callback-data.ts';
@@ -26,10 +25,12 @@ export function gate1Message(input: {
   brief: Brief;
   script: Script;
   sources: readonly ClaimSource[];
-  models: Layer2Models;
+  generatorModel: string | null;
+  verifierModel: string | null;
+  /** False when the verifier shares the generator's Model Family. */
+  verifierIndependent: boolean;
   nonce: string;
 }): { text: string; replyMarkup: ReplyMarkup } {
-  const { models } = input;
   const { brief, script } = input;
   const head = [
     `<b>Cổng 1 · Duyệt kịch bản</b>`,
@@ -58,8 +59,8 @@ export function gate1Message(input: {
   const foot = [
     '',
     `Góc nhìn: ${field(script.angle_type, 60)} · Khuôn: ${field(script.structure_id, 60)}`,
-    `Generator: ${field(models.generator ?? 'không rõ', 80)} · Verifier: ${field(models.verifiers.join(', ') || 'không có', 160)} · ${script.target_seconds}s`,
-    ...(models.verifiers.length > 0 && !models.independent ? ['⚠️ verifier không độc lập: cùng họ model với generator'] : []),
+    `Generator: ${field(input.generatorModel ?? 'không rõ', 80)} · Verifier: ${field(input.verifierModel || 'không có', 160)} · ${script.target_seconds}s`,
+    ...(input.verifierModel && !input.verifierIndependent ? ['⚠️ verifier không độc lập: cùng họ model với generator'] : []),
   ];
   return {
     text: joinWithinLimit(head, body, foot, MESSAGE_LIMIT),

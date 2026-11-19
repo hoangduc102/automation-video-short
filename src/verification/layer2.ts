@@ -80,7 +80,7 @@ export function verifyPrompt(script: Script, pack: readonly SourcePackEntry[]): 
   };
 }
 
-/** The `policy` prompt: everything the viewer reads or hears, with the sourced claims for reference. */
+/** The `policy` prompt: title, hook, full narration, description and tags (ADR-0003 §3). */
 export function policyPrompt(script: Script): { system: string; user: string } {
   const content = {
     title: script.title,
@@ -89,13 +89,12 @@ export function policyPrompt(script: Script): { system: string; user: string } {
     closing_question: script.closing_question,
     description: script.description,
     tags: script.tags,
-    sourced_claims: script.claims.map((claim) => ({ text: claim.text, source_quote: claim.source_quote })),
   };
   return {
     system:
       'You screen a YouTube Shorts script about business strategy and consumer psychology before a human reviews ' +
       'it. Report every passage that gives financial, investment, medical or legal advice; promises or guarantees ' +
-      'an outcome; attributes intent or wrongdoing to a named company or person without a sourced claim saying so; ' +
+      'an outcome; attributes intent or wrongdoing to a named company or person without saying where that comes from; ' +
       'or is a title or hook the narration does not deliver on. Explaining how pricing or psychology works is not ' +
       'advice. Quote the passage in excerpt. Answer with an empty list when nothing needs changing.',
     user: `Script:\n${JSON.stringify(content, null, 2)}`,

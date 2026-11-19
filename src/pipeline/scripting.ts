@@ -36,7 +36,7 @@ import { resendUnsentReviews } from './resend.ts';
  */
 export async function scriptVideo(ctx: PipelineContext, videoId: string, models: ModelPool): Promise<void> {
   const { db, ports, report } = ctx;
-  const llm: LlmContext = { db, llm: ports.llm, clock: ports.clock, log: ctx.log, models };
+  const llmCtx: LlmContext = { db, llm: ports.llm, clock: ports.clock, log: ctx.log, models };
   const clock = ports.clock;
   let state: VideoState = 'CREATED';
   const move = (to: VideoState) => {
@@ -55,7 +55,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
     const bounds = scriptBounds(video.target_seconds, ctx.config.ops);
 
     const brief = await report.step('brief', () =>
-      generate(llm, videoId, {
+      generate(llmCtx, videoId, {
         purpose: 'brief',
         schema: BriefSchema,
         schemaName: 'originality_brief',
@@ -69,7 +69,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
     });
 
     const script = await report.step('script', () =>
-      generate(llm, videoId, {
+      generate(llmCtx, videoId, {
         purpose: 'script',
         schema: GeneratedScriptSchema,
         schemaName: 'short_script',
@@ -78,7 +78,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
         problems: async (output) => {
           const layer1 = scriptProblems(output, pack, bounds);
           if (layer1.length > 0) return layer1;
-          return (await checkLayer2(llm, videoId, output, pack)).map(formatProblem);
+          return (await checkLayer2(llmCtx, videoId, output, pack)).map(formatProblem);
         },
       }),
     );
@@ -89,8 +89,12 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
       move('SCRIPT_DRAFTED');
     });
 
-    // Layer 1 and Layer 2 both passed inside `generate`.
-    move('SCRIPT_VERIFIED');
+    // Layer 1 and Layer 2 both passed inside `generate`; the verifier is kept for Gate 1 (ADR-0002).
+    const verifiers = layer2ModelsOf(db, videoId).verifiers;
+    writeTransaction(db, () => {
+      setColumns(db, videoId, { verifier_llm_model: verifiers.join(', ') });
+      move('SCRIPT_VERIFIED');
+    });
   } catch (error) {
     failBeforeGate1(ctx, videoId, state, error);
     return;
@@ -118,7 +122,10 @@ export async function sendGate1(ctx: PipelineContext, videoId: string, nonce: st
     brief: JSON.parse(video.brief_json!) as Brief,
     script: scriptOf(video),
     sources: claimSources(ctx, videoId),
-    models: layer2ModelsOf(db, videoId),
+    generatorModel: video.llm_model,
+    verifierModel: video.verifier_llm_model,
+    // Independence comes from `llm_calls`, not from a column (ADR-0003 §2).
+    verifierIndependent: layer2ModelsOf(db, videoId).independent,
     nonce,
   });
   try {

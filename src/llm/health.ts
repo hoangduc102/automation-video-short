@@ -34,7 +34,7 @@ export async function checkModelHealth(llm: LlmClient, config: CommonConfig['llm
   for (const entry of configured) {
     if (usable.includes(entry)) continue;
     const result = resultOf(entry);
-    const why = result?.error ?? (result === undefined ? 'no health result' : result.listed ? 'the schema request failed' : 'not listed');
+    const why = result?.error ?? (result === undefined ? 'không có kết quả kiểm tra' : result.listed ? 'request thử theo schema thất bại' : 'không có trong danh sách model');
     const fallback = entry.setting === 'GROQ_MODEL' && usable[0] !== undefined ? `; sinh kịch bản bằng ${usable[0].ref.model}` : '';
     alerts.push(`⚠️ ${entry.setting} ${entry.ref.model} không dùng được: ${why}${fallback}`);
   }

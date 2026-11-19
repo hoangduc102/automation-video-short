@@ -17,6 +17,8 @@ export interface VideoRecord {
   brief_json: string | null;
   script_json: string | null;
   llm_model: string | null;
+  /** The model(s) whose `verify` and `policy` answers passed the script, for Gate 1 (ADR-0002). */
+  verifier_llm_model: string | null;
   tts_provider: string | null;
   duration_ms: number | null;
   file_bytes: number | null;

@@ -50,7 +50,7 @@ describe('Layer 2 verification', () => {
     const outcome = await scenario.runOnce();
 
     expect(outcome.exitCode).toBe(ExitCode.OK);
-    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW', llm_model: GROQ });
+    expect(videoRow(scenario)).toMatchObject({ state: 'SCRIPT_REVIEW', llm_model: GROQ, verifier_llm_model: GEMINI });
     expect(scenario.llm.calls.map((call) => [call.purpose, call.model.model])).toEqual([
       ['brief', GROQ],
       ['script', GROQ],
@@ -192,6 +192,7 @@ describe('startup health check and verifier selection', () => {
 
     await scenario.runOnce();
 
+    expect(videoRow(scenario)).toMatchObject({ verifier_llm_model: GROQ_FALLBACK });
     expect(scenario.llm.healthChecks).toEqual([
       [
         { provider: 'groq', model: GROQ },
