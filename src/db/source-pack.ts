@@ -1,4 +1,4 @@
-import type { SourcePackEntry } from '../verification/layer1.ts';
+import type { SourcePackEntry } from '../domain/source-pack.ts';
 import type { Db } from './database.ts';
 
 /** The video's Source Pack (`video_snapshots`), in snapshot order. */

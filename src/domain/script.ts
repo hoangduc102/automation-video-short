@@ -5,16 +5,6 @@ import { z } from 'zod';
  * per ADR-0010). Word and scene bounds per Duration Bucket live in duration-bucket.ts;
  * component rules arrive with ticket 12. Zod proves shape, never truth.
  */
-/** Length limits of plan §7.3. Zod enforces the title, headline and tag limits; Layer 1 the rest. */
-export const SCRIPT_LIMITS = {
-  titleChars: 70,
-  headlineChars: 35,
-  tags: 8,
-  hookWords: 14,
-  /** A chart label in a scene's `data` (any leaf named `label`). */
-  labelChars: 15,
-} as const;
-
 export const BriefSchema = z.object({
   thesis: z.string().min(1),
   mechanism: z.string().min(1),
@@ -23,6 +13,19 @@ export const BriefSchema = z.object({
   angle_type: z.string().min(1),
 });
 export type Brief = z.infer<typeof BriefSchema>;
+
+/**
+ * Length limits of plan §7.3. Zod enforces the title, headline and tag limits; the Layer 1
+ * Check (src/verification) the rest. Comparison-card content limits arrive with ticket 12.
+ */
+export const SCRIPT_LIMITS = {
+  titleChars: 70,
+  headlineChars: 35,
+  tags: 8,
+  hookWords: 14,
+  /** A chart label in a scene's `data` (any leaf named `label`). */
+  labelChars: 15,
+} as const;
 
 export const ClaimSchema = z.object({
   id: z.string().min(1),

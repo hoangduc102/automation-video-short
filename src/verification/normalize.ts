@@ -13,3 +13,8 @@ export function normalizeForComparison(text: string): string {
     .replace(/\s+/gu, ' ')
     .trim();
 }
+
+/** Normalized and lowercased, for case-insensitive matching (numbers, units, policy, hook). */
+export function foldForMatching(text: string): string {
+  return normalizeForComparison(text).toLowerCase();
+}

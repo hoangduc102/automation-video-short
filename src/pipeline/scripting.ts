@@ -12,11 +12,13 @@ import { loadSourcePack } from '../db/source-pack.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
+import type { SourcePackEntry } from '../domain/source-pack.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { gate1Message, type ClaimSource } from '../gates/messages.ts';
 import type { PipelineContext } from './context.ts';
 import { generate } from './generation.ts';
-import { formatProblem, verifyLayer1, type SourcePackEntry } from '../verification/layer1.ts';
+import { verifyLayer1 } from '../verification/layer1.ts';
+import { formatProblem } from '../verification/problem.ts';
 import { resendUnsentReviews } from './resend.ts';
 
 /**

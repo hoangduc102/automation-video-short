@@ -100,6 +100,7 @@ describe('Layer 1: numeric claims', () => {
     { quote: 'it cost €12 a month', value: 12, unit: 'EUR' },
     { quote: '16 percent of shoppers', value: 16, unit: '%' },
     { quote: '16% of shoppers', value: 16, unit: 'percent' },
+    { quote: 'a plan at 9,99 euros', value: 9.99, unit: 'EUR' },
   ])('accepts $value $unit quoted as "$quote"', async ({ quote, value, unit }) => {
     const { scenario, valid, answer, setSnapshotText } = await fixtureScenario();
     setSnapshotText(`${FIXTURE_TEXT} Elsewhere, ${quote}.`);
@@ -119,6 +120,7 @@ describe('Layer 1: numeric claims', () => {
     { value: 16, unit: 'percent', quote: '16 of 100 shoppers', error: /claims\.2\.unit: .*percent does not appear in its quote/ },
     { value: 12, unit: 'USD', quote: 'it cost €12 a month', error: /claims\.2\.unit: .*quote gives 12 in EUR/ },
     { value: 12, unit: 'months', quote: 'it cost €12 a month', error: /claims\.2\.unit: .*quote gives 12 in EUR/ },
+    { value: 12, unit: 'EUR', quote: '   ', error: /claims\.2\.source_quote: .*quote of claim c3 is empty/ },
   ])('feeds back $value $unit quoted as "$quote"', async ({ value, unit, quote, error }) => {
     const { scenario, valid, answer, setSnapshotText } = await fixtureScenario();
     setSnapshotText(`${FIXTURE_TEXT} Elsewhere, it cost €12 a month.`);
@@ -140,6 +142,7 @@ describe('Layer 1: numbers without a claim', () => {
     { where: 'words in a narration', defect: (s: Script) => (s.scenes[2]!.narration = 'Some forty shoppers compare the middle plan against the bad one now.'), error: /scenes\.2\.narration: number "forty" has no matching claim/ },
     { where: 'the hook', defect: (s: Script) => (s.hook = 'Nobody buys the third plan, and 9 in 10 never notice.'), error: /hook: number "9" has no matching claim/ },
     { where: 'scene data', defect: (s: Script) => (s.scenes[1]!.data = { bars: [{ label: 'Middle', value: 40 }] }), error: /scenes\.1\.data\.bars\.0\.value: number "40" has no matching claim/ },
+    { where: 'a small number word with a unit', defect: (s: Script) => (s.scenes[3]!.narration = 'Prices rose five percent overnight, and it stops working once you know the cost.'), error: /scenes\.3\.narration: number "five" has no matching claim/ },
     { where: 'a data label', defect: (s: Script) => (s.scenes[0]!.data = { value: 16, label: 'of 120 shoppers' }), error: /scenes\.0\.data\.label: number "120" has no matching claim/ },
   ])('feeds back a number in $where that no claim backs', async ({ defect, error }) => {
     const { error: rejection, prompt } = await rejectionOf(defect);
@@ -155,6 +158,20 @@ describe('Layer 1: numbers without a claim', () => {
     script.scenes[0]!.narration = 'In the fixture study, 16 out of one hundred shoppers picked the small plan.';
     script.scenes[1]!.narration = 'Add one clearly worse plan to the two, and people stop judging price alone.';
     script.scenes[1]!.data = { bars: [{ label: 'Small', value: 16 }, { label: 'Others', value: 100 }] };
+    script.scenes[3]!.narration = 'With twenty-twenty hindsight, it stops once you know what the product should cost.';
+    answer(script);
+
+    await scenario.runOnce();
+
+    expect(scriptCalls(scenario)).toEqual([{ attempt: 1, ok: 1, error: null }]);
+  });
+
+  it('reads a scale word after digits as part of the figure, not as a figure of its own', async () => {
+    const { scenario, valid, answer, setSnapshotText } = await fixtureScenario();
+    setSnapshotText(`${FIXTURE_TEXT} Revenue reached 2,500,000 dollars.`);
+    const script = valid();
+    withNumericClaim(script, 2_500_000, 'USD', 'Revenue reached 2,500,000 dollars');
+    script.scenes[3]!.narration = 'Revenue reached $2.5 million, yet it stops once you know what it should cost.';
     answer(script);
 
     await scenario.runOnce();
@@ -221,8 +238,8 @@ describe('Layer 1: regex policy', () => {
     },
     {
       where: 'a risk-free promise in the title',
-      defect: (s: Script) => (s.title = 'The risk-free trick that sells the middle plan'),
-      error: /title: policy: guarantee language \("risk-free"\)/,
+      defect: (s: Script) => (s.title = 'A risk-free profit from the middle plan'),
+      error: /title: policy: guarantee language \("risk-free profit"\)/,
     },
     {
       where: 'investment advice in the hook',
@@ -242,7 +259,17 @@ describe('Layer 1: regex policy', () => {
     {
       where: 'advice in a closing question',
       defect: (s: Script) => (s.closing_question = 'Should you invest in a company that does this?'),
-      error: /closing_question: policy: financial advice \("invest in"\)/,
+      error: /closing_question: policy: financial advice \("should you invest in a company"\)/,
+    },
+    {
+      where: 'a promised outcome',
+      defect: (s: Script) => (s.description = 'This trick guarantees more profit every time.'),
+      error: /description: policy: guarantee language \("guarantees more profit"\)/,
+    },
+    {
+      where: 'guaranteed results',
+      defect: (s: Script) => (s.description = 'Use it on your menu and results are guaranteed.'),
+      error: /description: policy: guarantee language \("results are guaranteed"\)/,
     },
   ])('feeds back $where', async ({ defect, error }) => {
     const { error: rejection, prompt } = await rejectionOf(defect);
@@ -251,10 +278,16 @@ describe('Layer 1: regex policy', () => {
     expect(prompt).toMatch(error);
   });
 
-  it('accepts talk about guarantees as a pricing tactic', async () => {
+  it.each([
+    'Why a money-back guarantee and a decoy plan both reframe a price comparison.',
+    'A risk-free trial makes buyers commit before they compare.',
+    'Brands invest in decoys because they reframe the comparison.',
+    'The decoy tells you you should buy the bigger popcorn.',
+    'Get rich quick ads exploit scarcity the same way.',
+  ])('accepts pricing and psychology talk: "%s"', async (description) => {
     const { scenario, valid, answer } = await fixtureScenario();
     const script = valid();
-    script.description = 'Why a money-back guarantee and a decoy plan both reframe a price comparison.';
+    script.description = description;
     answer(script);
 
     await scenario.runOnce();

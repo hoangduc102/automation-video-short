@@ -1,28 +1,22 @@
 import { countWords } from '../domain/duration-bucket.ts';
 import { SCRIPT_LIMITS, type Claim, type Script } from '../domain/script.ts';
-import { normalizeForComparison } from './normalize.ts';
-import { policyProblems } from './policy.ts';
-import { forEachLeaf, type ScriptPath, type VerificationProblem } from './problem.ts';
+import type { SourcePackEntry } from '../domain/source-pack.ts';
+import { foldForMatching, normalizeForComparison } from './normalize.ts';
 import {
   currencyOf,
   findNumbers,
   hasWord,
+  isPercentUnit,
   mentionsCurrency,
   mentionsPercent,
   sameNumber,
   SCALE_VALUE,
+  scaleOf,
   type Currency,
   type Scale,
 } from './numbers.ts';
-
-export { formatProblem, type VerificationProblem } from './problem.ts';
-
-/** One Source Snapshot of the video's Source Pack, the sole ground truth for its claims. */
-export interface SourcePackEntry {
-  id: number;
-  url: string;
-  text: string;
-}
+import { policyProblems } from './policy.ts';
+import { forEachLeaf, type ScriptPath, type VerificationProblem } from './problem.ts';
 
 /**
  * Layer 1 Check of a Zod-valid script against its Source Pack (plan §7.4, §7.6, ADR-0010):
@@ -47,9 +41,12 @@ function sourceProblems(script: Script, pack: readonly SourcePackEntry[]): Verif
   const claimIds = new Set(script.claims.map((claim) => claim.id));
   script.claims.forEach((claim, i) => {
     const text = snapshots.get(claim.snapshot_id);
+    const quote = normalizeForComparison(claim.source_quote);
     if (text === undefined) {
       problems.push({ path: ['claims', i, 'snapshot_id'], message: `claim ${claim.id} cites snapshot ${claim.snapshot_id}, which is not in the Source Pack` });
-    } else if (!text.includes(normalizeForComparison(claim.source_quote))) {
+    } else if (quote === '') {
+      problems.push({ path: ['claims', i, 'source_quote'], message: `the quote of claim ${claim.id} is empty; copy it verbatim from the snapshot` });
+    } else if (!text.includes(quote)) {
       problems.push({
         path: ['claims', i, 'source_quote'],
         message: `the quote of claim ${claim.id} was not found in snapshot ${claim.snapshot_id}; copy it verbatim from the snapshot`,
@@ -65,8 +62,6 @@ function sourceProblems(script: Script, pack: readonly SourcePackEntry[]): Verif
 }
 
 const UNIT_FILLER = new Set(['per', 'a', 'an', 'of', 'the', 'in', 'on', 'for', 'to']);
-const PERCENT_UNIT = /^(%|percent|per cent|percentage|percentage points?)$/;
-const SCALE_WORDS = new Set<string>(['thousand', 'million', 'billion', 'trillion']);
 
 interface UnitParts {
   currencies: Currency[];
@@ -79,13 +74,13 @@ interface UnitParts {
 function unitParts(unit: string | null): UnitParts {
   const parts: UnitParts = { currencies: [], percent: false, scales: [], words: [] };
   if (unit === null) return parts;
-  const lower = normalizeForComparison(unit).toLowerCase();
-  if (PERCENT_UNIT.test(lower)) return { ...parts, percent: true };
-  for (const token of lower.split(/[\s/]+/).filter((t) => t !== '' && !UNIT_FILLER.has(t))) {
+  if (isPercentUnit(unit)) return { ...parts, percent: true };
+  for (const token of foldForMatching(unit).split(/[\s/]+/).filter((t) => t !== '' && !UNIT_FILLER.has(t))) {
     const currency = currencyOf(token);
+    const scale = scaleOf(token);
     if (currency !== null) parts.currencies.push(currency);
-    else if (token === '%' || PERCENT_UNIT.test(token)) parts.percent = true;
-    else if (SCALE_WORDS.has(token)) parts.scales.push(token as Scale);
+    else if (isPercentUnit(token)) parts.percent = true;
+    else if (scale !== null) parts.scales.push(scale);
     else parts.words.push(token);
   }
   return parts;
@@ -97,28 +92,28 @@ function unitParts(unit: string | null): UnitParts {
  */
 function numericClaimProblems(claim: Claim, i: number): VerificationProblem[] {
   if (claim.type !== 'numeric') return [];
-  const at = (field: string, message: string) => [{ path: ['claims', i, field], message }];
+  const problemAt = (field: string, message: string) => [{ path: ['claims', i, field], message }];
   const { value } = claim;
-  if (value === null) return at('value', `numeric claim ${claim.id} has no value; give the figure, or make the claim qualitative`);
+  if (value === null) return problemAt('value', `numeric claim ${claim.id} has no value; give the figure, or make the claim qualitative`);
   const unit = unitParts(claim.unit);
   const mentions = findNumbers(claim.source_quote).filter(
     (m) => sameNumber(m.value, value) || (m.scale !== null && unit.scales.includes(m.scale) && sameNumber(m.mantissa, value)),
   );
-  if (mentions.length === 0) return at('value', `claim ${claim.id}: the value ${value} does not appear in its quote`);
+  if (mentions.length === 0) return problemAt('value', `claim ${claim.id}: the value ${value} does not appear in its quote`);
   const compatible = mentions.filter((m) => (m.currency === null || unit.currencies.includes(m.currency)) && (!m.percent || unit.percent));
   if (compatible.length === 0) {
     const m = mentions[0]!;
     const given = m.currency !== null ? `in ${m.currency}` : 'as a percentage';
-    return at('unit', `claim ${claim.id}: the quote gives ${value} ${given}, but the claim's unit is "${claim.unit ?? ''}"`);
+    return problemAt('unit', `claim ${claim.id}: the quote gives ${value} ${given}, but the claim's unit is "${claim.unit ?? ''}"`);
   }
-  const quote = normalizeForComparison(claim.source_quote).toLowerCase();
+  const quote = foldForMatching(claim.source_quote);
   const missing = [
     ...unit.currencies.filter((c) => !compatible.some((m) => m.currency === c) && !mentionsCurrency(quote, c)),
     ...(unit.percent && !compatible.some((m) => m.percent) && !mentionsPercent(quote) ? [claim.unit!] : []),
     ...unit.scales.filter((s) => !compatible.some((m) => m.scale === s) && !hasWord(quote, s)),
     ...unit.words.filter((w) => !wordVariants(w).some((variant) => hasWord(quote, variant))),
   ];
-  return missing.length === 0 ? [] : at('unit', `claim ${claim.id}: the unit ${missing.join(', ')} does not appear in its quote`);
+  return missing.length === 0 ? [] : problemAt('unit', `claim ${claim.id}: the unit ${missing.join(', ')} does not appear in its quote`);
 }
 
 /** `shopper` and `shoppers` name the same unit. */
@@ -145,7 +140,7 @@ function unbackedNumberProblems(script: Script): VerificationProblem[] {
   }
   const isBacked = (value: number) => backed.some((b) => sameNumber(b, value));
   const problems: VerificationProblem[] = [];
-  const check = (path: ScriptPath, value: unknown) => {
+  const requireClaims = (path: ScriptPath, value: unknown) => {
     const figures = typeof value === 'number' ? [{ value, text: String(value) }] : typeof value === 'string' ? findNumbers(value) : [];
     for (const figure of figures) {
       if (!isBacked(figure.value)) {
@@ -153,11 +148,11 @@ function unbackedNumberProblems(script: Script): VerificationProblem[] {
       }
     }
   };
-  check(['hook'], script.hook);
+  requireClaims(['hook'], script.hook);
   script.scenes.forEach((scene, i) => {
-    check(['scenes', i, 'narration'], scene.narration);
-    check(['scenes', i, 'headline'], scene.headline);
-    forEachLeaf(scene.data, ['scenes', i, 'data'], check);
+    requireClaims(['scenes', i, 'narration'], scene.narration);
+    requireClaims(['scenes', i, 'headline'], scene.headline);
+    forEachLeaf(scene.data, ['scenes', i, 'data'], requireClaims);
   });
   return problems;
 }
@@ -194,5 +189,5 @@ function limitProblems(script: Script): VerificationProblem[] {
 
 /** Lowercase words without punctuation, for comparing spoken text. */
 function wordsOf(text: string): string[] {
-  return normalizeForComparison(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return foldForMatching(text).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
