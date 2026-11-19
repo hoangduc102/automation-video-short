@@ -50,14 +50,31 @@ export interface LlmClient {
   healthCheck(models: readonly LlmModelRef[]): Promise<LlmModelHealth[]>;
 }
 
+/**
+ * - `transient`: rate limit, 5xx, timeout or network; the core backs off and retries.
+ * - `schema`: the answer is not valid JSON for the schema (or was cut off); the core feeds the
+ *   message back to the model.
+ * - `model_unavailable`, `auth`, `other`: retrying the same request cannot help.
+ */
 export type LlmErrorKind = 'transient' | 'schema' | 'model_unavailable' | 'auth' | 'other';
+
+export interface LlmErrorDetails {
+  /** Tokens billed for a call that returned an unusable answer. */
+  tokensIn?: number;
+  tokensOut?: number;
+  latencyMs?: number;
+  /** Provider's `retry-after` for a rate-limited call. */
+  retryAfterMs?: number;
+}
 
 export class LlmError extends Error {
   readonly kind: LlmErrorKind;
+  readonly details: LlmErrorDetails;
 
-  constructor(kind: LlmErrorKind, message: string) {
+  constructor(kind: LlmErrorKind, message: string, details: LlmErrorDetails = {}) {
     super(message);
     this.name = 'LlmError';
     this.kind = kind;
+    this.details = details;
   }
 }

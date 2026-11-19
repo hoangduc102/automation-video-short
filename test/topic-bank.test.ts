@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
+import { toGeneratedScript } from '../src/domain/script.ts';
 import type { WikipediaArticle } from '../src/ports/wikipedia.ts';
 import { createScenario, type Scenario } from './harness.ts';
 
@@ -25,7 +26,7 @@ ${sources}`;
 /** Scripts the fake LLM so the next admitted video cites the given snapshot. */
 function scriptLlmFor(scenario: Scenario, snapshotId: number) {
   scenario.llm.respond('brief', { output: cannedBrief() });
-  scenario.llm.respond('script', { output: cannedScript(snapshotId, 25) });
+  scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(snapshotId, 25)) });
 }
 
 const snapshotsOf = (scenario: Scenario, slug: string) =>

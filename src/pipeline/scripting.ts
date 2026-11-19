@@ -1,4 +1,3 @@
-import type { ZodType } from 'zod';
 import { transitionVideoState } from '../db/video-state-store.ts';
 import {
   enterReview,
@@ -10,12 +9,12 @@ import {
   setColumns,
 } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
-import { BriefSchema, ScriptSchema, type Brief, type Script } from '../domain/script.ts';
+import { boundsProblems, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
+import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { gate1Message, type ClaimSource } from '../gates/messages.ts';
-import { describeError } from '../logging/logger.ts';
-import type { LlmPurpose } from '../ports/llm.ts';
 import type { PipelineContext } from './context.ts';
+import { generate } from './generation.ts';
 import { resendUnsentReviews } from './resend.ts';
 
 interface SourcePackEntry {
@@ -29,8 +28,10 @@ interface SourcePackEntry {
  * `SCRIPT_REVIEW` before the Gate 1 message is sent (ADR-0001). Any failure before Gate 1
  * ends in the Terminal State `FAILED_LLM` and returns the Topic (plan §10.1).
  *
- * Walking-skeleton version: verification is schema plus Source Pack integrity only; Layer 1
- * and Layer 2 (tickets 06, 07), retries and the fallback chain (ticket 05) come later.
+ * Brief and script come from GROQ_MODEL with strict structured output and Zod validation;
+ * the script must also fit its Duration Bucket and cite only its Source Pack, and anything
+ * that does not is fed back to the model (`generate`, plan §7.2). Layer 1 and Layer 2
+ * (tickets 06, 07) and the provider fallback chain (ticket 07) come later.
  */
 export async function scriptVideo(ctx: PipelineContext, videoId: string): Promise<void> {
   const { db, ports, report } = ctx;
@@ -49,9 +50,10 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
       angle_seed: string | null;
     };
     const pack = sourcePack(ctx, videoId);
+    const bounds = scriptBounds(video.target_seconds, ctx.config.ops);
 
     const brief = await report.step('brief', () =>
-      callLlm(ctx, videoId, 'brief', BriefSchema, 'originality_brief', briefPrompt(topic, pack)),
+      generate(ctx, videoId, { purpose: 'brief', schema: BriefSchema, schemaName: 'originality_brief', prompt: briefPrompt(topic, pack) }),
     );
     writeTransaction(db, () => {
       setColumns(db, videoId, { brief_json: JSON.stringify(brief.output) });
@@ -59,7 +61,13 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
     });
 
     const script = await report.step('script', () =>
-      callLlm(ctx, videoId, 'script', ScriptSchema, 'short_script', scriptPrompt(topic, brief.output, pack, video.target_seconds)),
+      generate(ctx, videoId, {
+        purpose: 'script',
+        schema: GeneratedScriptSchema,
+        schemaName: 'short_script',
+        prompt: scriptPrompt(topic, brief.output, pack, bounds),
+        problems: (output) => scriptProblems(output, pack, bounds),
+      }),
     );
     writeTransaction(db, () => {
       const json = JSON.stringify(script.output);
@@ -68,7 +76,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string): Promis
       move('SCRIPT_DRAFTED');
     });
 
-    await report.step('verify', () => verifyScript(script.output, pack, video.target_seconds));
+    // Layer 1 and Layer 2 verification run here (tickets 06, 07).
     move('SCRIPT_VERIFIED');
   } catch (error) {
     failBeforeGate1(ctx, videoId, state, error);
@@ -122,30 +130,6 @@ export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
   });
 }
 
-async function callLlm<T>(
-  ctx: PipelineContext,
-  videoId: string,
-  purpose: LlmPurpose,
-  schema: ZodType<T>,
-  schemaName: string,
-  prompt: { system: string; user: string },
-) {
-  const model = { provider: 'groq' as const, model: ctx.config.llm.groqModel };
-  const at = ctx.ports.clock.now().toISOString();
-  const record = ctx.db.prepare(
-    `INSERT INTO llm_calls (video_id, purpose, provider, model, attempt, tokens_in, tokens_out, latency_ms, ok, error, at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-  );
-  try {
-    const result = await ctx.ports.llm.generateJSON({ purpose, model, schema, schemaName, ...prompt });
-    record.run(videoId, purpose, result.provider, result.model, result.tokensIn, result.tokensOut, result.latencyMs, 1, null, at);
-    return result;
-  } catch (error) {
-    record.run(videoId, purpose, model.provider, model.model, null, null, null, 0, ctx.log.redact(describeError(error)).slice(0, 2000), at);
-    throw error;
-  }
-}
-
 function sourcePack(ctx: PipelineContext, videoId: string): SourcePackEntry[] {
   return ctx.db
     .prepare(
@@ -178,48 +162,53 @@ function briefPrompt(topic: { title: string; angle_seed: string | null }, pack: 
   };
 }
 
-function scriptPrompt(
-  topic: { title: string },
-  brief: Brief,
-  pack: readonly SourcePackEntry[],
-  targetSeconds: number,
-) {
+function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly SourcePackEntry[], bounds: ScriptBounds) {
+  const scenes = bounds.minScenes === bounds.maxScenes ? `${bounds.minScenes}` : `${bounds.minScenes} to ${bounds.maxScenes}`;
   return {
     system:
       'Write a YouTube Shorts script as JSON (schema_version 1). Every claim cites a snapshot_id from ' +
-      'the Source Pack and quotes it verbatim.',
+      'the Source Pack and quotes it verbatim. The hook is spoken first and is never repeated at the start ' +
+      "of the first scene. Give each scene's data as leaves: a dot path such as bars.0.label and its value.",
     user:
-      `Topic: ${topic.title}\n[target_seconds:${targetSeconds}]\nBrief: ${JSON.stringify(brief)}\n\n` +
-      `Source Pack:\n${formatPack(pack)}`,
+      `Topic: ${topic.title}\n[target_seconds:${bounds.targetSeconds}]\n` +
+      `Use ${scenes} scenes. The hook and all scene narrations together have ${bounds.minWords} to ` +
+      `${bounds.maxWords} spoken words.\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
   };
 }
 
-/** Skeleton verification: the script fits the assigned bucket and cites only its Source Pack. */
-function verifyScript(script: Script, pack: readonly SourcePackEntry[], targetSeconds: number): void {
-  if (script.target_seconds !== targetSeconds) {
-    throw new Error(`script targets ${script.target_seconds}s but the video was assigned ${targetSeconds}s`);
+/** What the scriptwriter is told to fix: fit to the Duration Bucket and Source Pack integrity. */
+function scriptProblems(script: Script, pack: readonly SourcePackEntry[], bounds: ScriptBounds): string[] {
+  const problems: string[] = [];
+  if (script.target_seconds !== bounds.targetSeconds) {
+    problems.push(`target_seconds is ${script.target_seconds} but the video was assigned ${bounds.targetSeconds}`);
   }
+  problems.push(...boundsProblems(script, bounds));
   const snapshotIds = new Set(pack.map((entry) => entry.id));
   const claimIds = new Set(script.claims.map((claim) => claim.id));
   for (const claim of script.claims) {
-    if (!snapshotIds.has(claim.snapshot_id)) throw new Error(`claim ${claim.id} cites a snapshot outside the Source Pack`);
+    if (!snapshotIds.has(claim.snapshot_id)) {
+      problems.push(`claim ${claim.id} cites snapshot ${claim.snapshot_id}, which is not in the Source Pack`);
+    }
   }
   for (const scene of script.scenes) {
     for (const claimId of scene.claim_ids) {
-      if (!claimIds.has(claimId)) throw new Error(`scene ${scene.id} references unknown claim ${claimId}`);
+      if (!claimIds.has(claimId)) problems.push(`scene ${scene.id} references unknown claim ${claimId}`);
     }
   }
+  return problems;
 }
 
 function failBeforeGate1(ctx: PipelineContext, videoId: string, state: VideoState, error: unknown): void {
   const { db, ports } = ctx;
   ctx.log.error(`scripting ${videoId} failed in ${state}`, error);
-  writeTransaction(db, () => {
+  const topic = writeTransaction(db, () => {
     const moved = transitionVideoState(db, ports.clock, { videoId, from: state, to: 'FAILED_LLM', note: 'scripting failed' });
-    if (!moved) return;
+    if (!moved) return null;
     recordVideoError(db, ctx.log, videoId, error);
-    releaseTopicAfterLlmFailure(db, getVideo(db, videoId).topic_id);
+    return releaseTopicAfterLlmFailure(db, getVideo(db, videoId).topic_id);
   });
+  // The run report is the operator's alert (plan §7.2: "báo Telegram").
   ctx.report.video(videoId, 'FAILED_LLM');
   ctx.report.note(`Lỗi: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+  if (topic?.status === 'blocked') ctx.report.note(`Topic ${topic.slug} đã chuyển sang blocked sau 3 lần lỗi`);
 }

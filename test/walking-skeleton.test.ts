@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { transitionVideoState } from '../src/db/video-state-store.ts';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
+import { toGeneratedScript } from '../src/domain/script.ts';
 import { ExitCode } from '../src/process/exit-codes.ts';
 import { buttonsOf, createScenario, OPERATOR, type Scenario } from './harness.ts';
 
@@ -432,15 +433,14 @@ describe('walking skeleton: robustness', () => {
     const { snapshotId } = scenario.seedFixture();
     const script = cannedScript(snapshotId, 25);
     const longQuote = 'shoppers compared the middle plan against it';
-    for (let i = 3; i <= 40; i++) {
+    // The scene count and words are bounded by the Duration Bucket, so the length comes from claims.
+    for (let i = 3; i <= 80; i++) {
       script.claims.push({ ...script.claims[1]!, id: `c${i}`, text: `Claim number ${i} <with> & markup`, source_quote: longQuote });
     }
-    for (let i = 5; i <= 40; i++) {
-      script.scenes.push({ ...script.scenes[3]!, id: i, headline: `Scene ${i} <b>old</b> & co`, narration: 'x '.repeat(40) });
-    }
+    script.scenes.forEach((scene, i) => (scene.headline = `Scene ${i + 1} <b>old</b> & co`));
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
-    scenario.llm.respond('script', { output: script });
+    scenario.llm.respond('script', { output: toGeneratedScript(script) });
 
     await scenario.runOnce();
 
@@ -533,7 +533,7 @@ describe('walking skeleton: approver restarts and failures', () => {
     const { snapshotId } = scenario.seedFixture();
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
-    scenario.llm.respond('script', { output: { ...cannedScript(snapshotId, 25), description: 'price < value' } });
+    scenario.llm.respond('script', { output: toGeneratedScript({ ...cannedScript(snapshotId, 25), description: 'price < value' }) });
 
     await scenario.runOnce();
 
@@ -545,7 +545,7 @@ describe('walking skeleton: approver restarts and failures', () => {
     const { snapshotId } = scenario.seedFixture();
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: { ...cannedBrief(), mechanism: 'm'.repeat(3000), counterexample: 'c'.repeat(3000) } });
-    scenario.llm.respond('script', { output: cannedScript(snapshotId, 25) });
+    scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(snapshotId, 25)) });
 
     await scenario.runOnce();
 
@@ -559,7 +559,7 @@ describe('walking skeleton: approver restarts and failures', () => {
     const { snapshotId } = scenario.seedFixture();
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
-    scenario.llm.respond('script', { output: { ...cannedScript(snapshotId, 25), tags: new Array(8).fill('t'.repeat(200)) } });
+    scenario.llm.respond('script', { output: toGeneratedScript({ ...cannedScript(snapshotId, 25), tags: new Array(8).fill('t'.repeat(200)) }) });
     await scenario.runOnce();
     await scenario.press(buttonsOf(scenario.telegram.messages.find((m) => m.replyMarkup)).named(/Duyệt/));
 

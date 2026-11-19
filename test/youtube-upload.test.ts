@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { transitionVideoState } from '../src/db/video-state-store.ts';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
+import { toGeneratedScript, type Script } from '../src/domain/script.ts';
 import { ExitCode } from '../src/process/exit-codes.ts';
 import { buttonsOf, createScenario, OPERATOR, type Scenario } from './harness.ts';
 
@@ -18,7 +19,7 @@ async function reachGate2(scenario: Scenario, script?: (script: Record<string, u
     script(custom);
     scenario.llm.reset();
     scenario.llm.respond('brief', { output: cannedBrief() });
-    scenario.llm.respond('script', { output: custom });
+    scenario.llm.respond('script', { output: toGeneratedScript(custom as unknown as Script) });
   }
   expect((await scenario.runOnce()).exitCode).toBe(ExitCode.OK);
   const gate1 = scenario.telegram.messages.find((message) => message.replyMarkup?.kind === 'inline_keyboard');

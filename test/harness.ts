@@ -7,6 +7,7 @@ import { afterEach } from 'vitest';
 import { openApprover, type Approver } from '../src/approver/approver.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
+import { toGeneratedScript } from '../src/domain/script.ts';
 import { seedFixtureTopic } from '../src/dev/seed.ts';
 import { runOnce, type RunOutcome } from '../src/pipeline/run-once.ts';
 import type { InlineButton, TelegramUpdate } from '../src/ports/telegram.ts';
@@ -213,7 +214,7 @@ export async function createScenario(): Promise<Scenario> {
       try {
         const seeded = seedFixtureTopic(db, scenario.clock);
         scenario.llm.respond('brief', { output: cannedBrief() });
-        scenario.llm.respond('script', { output: cannedScript(seeded.snapshotId, 25) });
+        scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(seeded.snapshotId, 25)) });
         return seeded;
       } finally {
         db.close();

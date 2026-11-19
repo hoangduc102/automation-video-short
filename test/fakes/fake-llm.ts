@@ -6,6 +6,8 @@ import type {
   LlmResult,
   ModelFamily,
 } from '../../src/ports/llm.ts';
+import { strictJsonSchema } from '../../src/llm/strict-json-schema.ts';
+import { parseStructuredOutput } from '../../src/llm/structured-output.ts';
 
 type Scripted = { output: unknown; tokensIn?: number; tokensOut?: number } | { error: Error };
 
@@ -13,7 +15,8 @@ const FAMILY: Record<LlmModelRef['provider'], ModelFamily> = { groq: 'gpt-oss', 
 
 /**
  * Answers each call from a per-purpose queue of outputs or errors. Outputs still go through
- * the request's Zod schema, so a malformed canned answer fails like a real one would.
+ * the request's Zod schema as the real adapters do, so a malformed answer fails like a real
+ * one would (LlmError of kind `schema`).
  */
 export class FakeLlmClient implements LlmClient {
   readonly calls: LlmRequest<unknown>[] = [];
@@ -32,17 +35,18 @@ export class FakeLlmClient implements LlmClient {
 
   async generateJSON<T>(request: LlmRequest<T>): Promise<LlmResult<T>> {
     this.calls.push(request as LlmRequest<unknown>);
+    // As the real adapters do: a schema strict mode cannot express is a bug, not a model error.
+    strictJsonSchema(request.schema);
     const next = this.#queues.get(request.purpose)?.shift();
     if (next === undefined) throw new Error(`FakeLlmClient: no scripted answer for ${request.purpose}`);
     if ('error' in next) throw next.error;
+    const tokens = { tokensIn: next.tokensIn ?? 100, tokensOut: next.tokensOut ?? 200, latencyMs: 50 };
     return {
-      output: request.schema.parse(next.output),
+      output: parseStructuredOutput(request.schema, next.output, tokens),
       provider: request.model.provider,
       model: request.model.model,
       family: FAMILY[request.model.provider],
-      tokensIn: next.tokensIn ?? 100,
-      tokensOut: next.tokensOut ?? 200,
-      latencyMs: 50,
+      ...tokens,
     };
   }
 

@@ -7,7 +7,10 @@ import type { Clock } from '../ports/clock.ts';
 import type { RandomSource } from '../ports/random.ts';
 import type { SystemProbe } from '../ports/system-probe.ts';
 
-export const systemClock: Clock = { now: () => new Date() };
+export const systemClock: Clock = {
+  now: () => new Date(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
 
 /** Cryptographic randomness, as ADR-0004 requires for Video IDs and Callback Nonces. */
 export const cryptoRandomSource: RandomSource = { bytes: (length) => new Uint8Array(randomBytes(length)) };

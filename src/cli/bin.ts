@@ -7,6 +7,7 @@ import { parseEnv } from 'node:util';
 import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
 import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
+import { GroqLlmClient } from '../adapters/groq-http.ts';
 import { bundleRemotionProject, RemotionRenderer } from '../adapters/remotion-renderer.ts';
 import { NodeSystemProbe, cryptoRandomSource, systemClock } from '../adapters/system.ts';
 import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
@@ -19,6 +20,7 @@ import { databaseFile, openDatabase } from '../db/database.ts';
 import { seedFixtureTopic } from '../dev/seed.ts';
 import { runSmoke } from '../dev/smoke.ts';
 import type { LogSink } from '../logging/logger.ts';
+import type { LlmClient } from '../ports/llm.ts';
 import { runOnce, type WorkPorts } from '../pipeline/run-once.ts';
 import { ExitCode } from '../process/exit-codes.ts';
 import { runTopics, type TopicsCommand } from '../topics/run-topics.ts';
@@ -85,7 +87,7 @@ async function main(argv: string[]): Promise<number> {
       const outcome = await runOnce({
         env,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
-        workPorts: walkingSkeletonWorkPorts,
+        workPorts: (config) => workPorts(config, new GroqLlmClient({ apiKey: config.llm.groqApiKey })),
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
       });
       return outcome.exitCode;
@@ -120,10 +122,13 @@ function parseTopicsCommand(args: string[]): TopicsCommand | null {
   return null;
 }
 
-/** Walking skeleton (ticket 02): canned LLM and silent TTS; render and encode are real. */
-function walkingSkeletonWorkPorts(config: PipelineConfig): WorkPorts {
+/**
+ * The working ports with the given LLM: Groq for `run-once` (ticket 05), the canned fixture
+ * answers for the smoke run, which has no secrets. TTS is still silent (ticket 10).
+ */
+function workPorts(config: PipelineConfig, llm: LlmClient): WorkPorts {
   return {
-    llm: new CannedLlmClient(),
+    llm,
     tts: new SilentTtsProvider(),
     renderer: new RemotionRenderer({
       browserExecutable: config.binaries.browserPath,
@@ -150,7 +155,7 @@ async function smoke(): Promise<number> {
       runLockPort: await freeLoopbackPort(),
       hostEnv: process.env,
       ports: { clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
-      workPorts: walkingSkeletonWorkPorts,
+      workPorts: (config) => workPorts(config, new CannedLlmClient()),
       logSink: { write: (line) => process.stderr.write(`${line}\n`) },
     });
     process.stdout.write(`smoke: ok ${JSON.stringify({ platform: `${process.platform}-${process.arch}`, node: process.version, ...result })}\n`);

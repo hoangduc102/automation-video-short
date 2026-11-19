@@ -1,4 +1,5 @@
 import { cannedBrief, cannedScript } from '../../dev/fixture.ts';
+import { toGeneratedScript } from '../../domain/script.ts';
 import type { LlmClient, LlmModelHealth, LlmModelRef, LlmRequest, LlmResult } from '../../ports/llm.ts';
 
 /**
@@ -32,5 +33,5 @@ function scriptFor(prompt: string) {
   if (!Number.isInteger(snapshotId) || !Number.isInteger(targetSeconds)) {
     throw new Error('CannedLlmClient needs [snapshot:<id>] and [target_seconds:<n>] in the prompt');
   }
-  return cannedScript(snapshotId, targetSeconds);
+  return toGeneratedScript(cannedScript(snapshotId, targetSeconds));
 }

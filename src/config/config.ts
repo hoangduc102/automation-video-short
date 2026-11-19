@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { SUPPORTED_BUCKETS } from '../domain/duration-bucket.ts';
 import type { SystemProbe } from '../ports/system-probe.ts';
 import { EnvReader, type Env } from './env-reader.ts';
 
@@ -175,7 +176,7 @@ function readCommon(reader: EnvReader): CommonConfig {
       maxInFlight: reader.int('MAX_IN_FLIGHT', 2, { min: 1 }),
       weeklyTarget: reader.int('WEEKLY_TARGET', 4, { min: 1 }),
       pendingTtlHours: reader.int('PENDING_TTL_HOURS', 48, { min: 1 }),
-      durationBuckets: reader.intList('DURATION_BUCKETS', [25, 35, 50]),
+      durationBuckets: readDurationBuckets(reader),
       wpmBase: reader.number('WPM_BASE', 2.6, { min: 0.5, max: 10 }),
       pauseMs: reader.int('PAUSE_MS', 250, { min: 0 }),
       publishMaxPerDay: reader.int('PUBLISH_MAX_PER_DAY', 1, { min: 1 }),
@@ -191,6 +192,21 @@ function readCommon(reader: EnvReader): CommonConfig {
       publishSlots: reader.timeList('PUBLISH_SLOTS', ['19:00', '20:00', '21:00']),
     },
   };
+}
+
+/**
+ * Only the buckets whose scene and word bounds are calibrated in ADR-0011 can be scripted
+ * (operator decision 2026-11-19), each at most once.
+ */
+function readDurationBuckets(reader: EnvReader): number[] {
+  const buckets = reader.intList('DURATION_BUCKETS', SUPPORTED_BUCKETS);
+  const unsupported = buckets.filter((bucket) => !SUPPORTED_BUCKETS.includes(bucket));
+  if (unsupported.length > 0) {
+    reader.addIssue(`DURATION_BUCKETS has ${unsupported.join(', ')}; only ${SUPPORTED_BUCKETS.join(', ')} are supported (ADR-0011)`);
+  } else if (new Set(buckets).size !== buckets.length) {
+    reader.addIssue('DURATION_BUCKETS must not repeat a bucket');
+  }
+  return buckets;
 }
 
 /** Both channel IDs must be set and differ, so a token can never be checked against the wrong one (ADR-0013). */
