@@ -4,21 +4,21 @@
 
 **Blocked by:** 02 (Walking skeleton: fixture topic to PUBLISHED with fakes)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user stories 19, 20, 23, 24, 29, 30.
 
-- [ ] Brief and script are produced by `GROQ_MODEL` with strict structured output and validated by Zod against the versioned script schema (`schema_version`).
-- [ ] Scene count and word bounds are derived from the assigned Duration Bucket, `WPM_BASE`, and `PAUSE_MS`, and enforced.
-- [ ] Transient errors back off up to 3 times; schema errors are fed back up to 3 times; then `FAILED_LLM`, `topics.fail_count++`, Telegram alert, and `blocked` after 3 failures.
-- [ ] Every call (purpose, provider, model, attempt, tokens, latency, ok, error) is written to `llm_calls`; `videos.llm_model` holds the winning generator.
-- [ ] Scenario tests via fake LlmClient; opt-in contract test against real Groq.
+- [x] Brief and script are produced by `GROQ_MODEL` with strict structured output and validated by Zod against the versioned script schema (`schema_version`).
+- [x] Scene count and word bounds are derived from the assigned Duration Bucket, `WPM_BASE`, and `PAUSE_MS`, and enforced.
+- [x] Transient errors back off up to 3 times; schema errors are fed back up to 3 times; then `FAILED_LLM`, `topics.fail_count++`, Telegram alert, and `blocked` after 3 failures.
+- [x] Every call (purpose, provider, model, attempt, tokens, latency, ok, error) is written to `llm_calls`; `videos.llm_model` holds the winning generator.
+- [x] Scenario tests via fake LlmClient; opt-in contract test against real Groq.
 
 ## Comments
 
-### 2026-11-19: implemented, awaiting the Groq contract run
+### 2026-11-19: implemented
 
-**Commits:** 29bdc2e (feature), plus the review-fix commit after it.
+**Commits:** 29bdc2e (feature), d9906d5 (review fixes), 4c37118 (contract test guard).
 
 **Operator decisions (2026-11-19)**
 
@@ -35,7 +35,7 @@
 **Evidence**
 
 - `test/script-generation.test.ts` (14 scenarios through `runOnce()`): strict schema and leaf data, bucket word and scene bounds fed back, `WPM_BASE` scaling, `llm_calls` rows, schema feedback, giving up after 3 feedbacks, blocking on the third failure, transient backoff with `retry-after`, giving up after 3 transient retries, no retry on auth, refusing unsupported buckets.
-- `test/contract/groq.test.ts`: opt-in, **not run yet**; it needs the operator's key in the shell: `CONTRACT_GROQ=1` with `GROQ_API_KEY` set, then `npx vitest run test/contract/groq.test.ts`. It also checks that Groq accepts the generated strict schema (`const`, type arrays for nullable fields).
+- `test/contract/groq.test.ts` (opt-in, `CONTRACT_GROQ=1` with `GROQ_API_KEY` in the shell): the operator ran it on 2026-11-19 with `GROQ_MODEL` from the shell (default `openai/gpt-oss-120b`) and all 5 passed (brief under strict schema with token usage; Groq accepts the full strict script schema; health check lists the model; unknown model → `model_unavailable`; bad key → `auth`). A first run without a key failed with 401 on every request, which 4c37118 now reports up front.
 
 **Open questions for the operator**
 
