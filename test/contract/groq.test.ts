@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { GroqLlmClient } from '../../src/adapters/groq-http.ts';
 import { cannedBrief, FIXTURE_SNAPSHOT, FIXTURE_TOPIC } from '../../src/dev/fixture.ts';
 import { BriefSchema, GeneratedScriptSchema } from '../../src/domain/script.ts';
@@ -11,12 +11,18 @@ import { LlmError } from '../../src/ports/llm.ts';
  * Each run makes about six requests on the free tier.
  */
 const enabled = process.env.CONTRACT_GROQ === '1';
-const apiKey = process.env.GROQ_API_KEY ?? '';
+// Trimmed as configuration reads it, so a pasted key with a stray newline still works.
+const apiKey = (process.env.GROQ_API_KEY ?? '').trim();
 const model = { provider: 'groq' as const, model: process.env.GROQ_MODEL ?? 'openai/gpt-oss-120b' };
 const pack = `[snapshot:1] ${FIXTURE_SNAPSHOT.url}\n${FIXTURE_SNAPSHOT.text}`;
 
 describe.skipIf(!enabled)('Groq structured output contract', () => {
   const client = new GroqLlmClient({ apiKey });
+
+  beforeAll(() => {
+    // Without a key every request is a 401 and the tests say nothing about the schema.
+    if (apiKey === '') throw new Error('CONTRACT_GROQ=1 needs GROQ_API_KEY set in this shell');
+  });
 
   it('returns an Originality Brief under strict JSON Schema, with token usage', async () => {
     const result = await client.generateJSON({
