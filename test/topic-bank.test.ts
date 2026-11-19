@@ -134,7 +134,7 @@ describe('topics sync', () => {
       topic.sources.filter((source) => source.outcome === 'broken').map((source) => [topic.slug, source.url, source.problem]),
     );
     expect(problems).toEqual([
-      ['anchoring', missingUrl, expect.stringContaining('not found')],
+      ['anchoring', missingUrl, expect.stringContaining('no such article')],
       ['anchoring', stub.url, expect.stringContaining('too short')],
       ['anchoring', excerptUrl, expect.stringContaining('missing excerpt file topics/sources/anchoring/3.md')],
       ['decoy-renamed', renamedFrom, expect.stringContaining('renamed')],
@@ -218,7 +218,7 @@ describe('topics sync', () => {
     expect(scenario.openDb().prepare(`SELECT * FROM topics`).all()).toEqual(before);
   });
 
-  it('never deletes a Topic a video references: it is retired and never picked again; an unreferenced one is deleted', async () => {
+  it('never deletes a Topic removed from YAML: it keeps its snapshots and is never picked again', async () => {
     const scenario = await createScenario();
     const anchoring = article('Anchoring effect', '2000001');
     scenario.wikipedia.add(DECOY);
@@ -244,16 +244,37 @@ describe('topics sync', () => {
     const outcome = await scenario.topics({ kind: 'sync' });
 
     expect(outcome.exitCode).toBe(0);
-    expect(outcome.report!.topics.map((topic) => [topic.slug, topic.removed])).toEqual([
-      ['decoy-effect', 'retired'],
-      ['zz-anchoring', 'deleted'],
+    expect(outcome.report!.topics.map((topic) => [topic.slug, topic.removedFromYaml])).toEqual([
+      ['decoy-effect', true],
+      ['zz-anchoring', true],
     ]);
-    expect(scenario.openDb().prepare(`SELECT slug FROM topics`).pluck().all()).toEqual(['decoy-effect']);
+    // Nothing is deleted: snapshots are append-only, and the video's Source Pack is intact.
+    expect(scenario.openDb().prepare(`SELECT slug FROM topics ORDER BY slug`).pluck().all()).toEqual(['decoy-effect', 'zz-anchoring']);
     expect(snapshotsOf(scenario, 'decoy-effect')).toEqual([decoySnapshot]);
+    expect(snapshotsOf(scenario, 'zz-anchoring')).toHaveLength(1);
     expect(boundSnapshots(scenario, video.id)).toEqual([decoySnapshot!.id]);
 
     await scenario.runOnce();
     expect(scenario.openDb().prepare(`SELECT COUNT(*) FROM videos`).pluck().get()).toBe(1);
+
+    // A later sync does not report them again.
+    const again = await scenario.topics({ kind: 'sync' });
+    expect(again.report!.topics).toEqual([]);
+  });
+
+  it('reports an excerpt file that cannot be read as a broken source and still syncs the other sources', async () => {
+    const scenario = await createScenario();
+    const url = 'https://example.com/report';
+    scenario.wikipedia.add(DECOY);
+    scenario.writeTopicsFile('pricing.yaml', decoyTopicYaml(`    - url: ${url}\n    - url: ${DECOY.url}\n`));
+    // A directory where the excerpt file should be: reading it fails with EISDIR.
+    scenario.writeTopicsFile('sources/decoy-effect/1.md/placeholder.txt', 'x');
+
+    const outcome = await scenario.topics({ kind: 'sync' });
+
+    expect(outcome.exitCode).toBe(65);
+    expect(outcome.report!.topics[0]!.sources.map((source) => source.outcome)).toEqual(['broken', 'captured']);
+    expect(outcome.report!.topics[0]!.sources[0]!.problem).toContain('topics/sources/decoy-effect/1.md');
   });
 
   it('points at topics refresh when an excerpt file changed after its snapshot, without recapturing', async () => {
@@ -318,6 +339,50 @@ describe('topics refresh', () => {
     await scenario.runOnce();
 
     expect(boundSnapshots(scenario, admittedVideo(scenario)!.id)).toEqual([newest.id]);
+  });
+
+  it('binds the restored text after a revert to an earlier version, not the reverted one', async () => {
+    const scenario = await createScenario();
+    const url = 'https://example.com/report';
+    const excerpt = (text: string) => `---\nurl: ${url}\naccessed_on: 2026-11-18\nlocator: section 2\n---\n${text}\n`;
+    scenario.writeTopicsFile('pricing.yaml', decoyTopicYaml(`    - url: ${url}\n`));
+    scenario.writeTopicsFile('sources/decoy-effect/1.md', excerpt('Original passage.'));
+    await scenario.topics({ kind: 'sync' });
+    scenario.writeTopicsFile('sources/decoy-effect/1.md', excerpt('Mistaken passage.'));
+    await scenario.topics({ kind: 'refresh', slug: 'decoy-effect' });
+
+    scenario.writeTopicsFile('sources/decoy-effect/1.md', excerpt('Original passage.'));
+    const outcome = await scenario.topics({ kind: 'refresh', slug: 'decoy-effect' });
+
+    expect(outcome.report!.topics[0]!.sources[0]!.outcome).toBe('restored');
+    const snapshots = snapshotsOf(scenario, 'decoy-effect');
+    expect(snapshots.map((snapshot) => snapshot.text)).toEqual(['Original passage.', 'Mistaken passage.']);
+    scriptLlmFor(scenario, snapshots[0]!.id);
+    await scenario.runOnce();
+    expect(boundSnapshots(scenario, admittedVideo(scenario)!.id)).toEqual([snapshots[0]!.id]);
+  });
+
+  it('records a new revision or corrected excerpt metadata even when the text is unchanged', async () => {
+    const scenario = await createScenario();
+    const url = 'https://example.com/report';
+    const excerpt = (locator: string) => `---\nurl: ${url}\naccessed_on: 2026-11-18\nlocator: ${locator}\n---\nSame passage.\n`;
+    scenario.wikipedia.add(DECOY);
+    scenario.writeTopicsFile('pricing.yaml', decoyTopicYaml(`    - url: ${DECOY.url}\n    - url: ${url}\n`));
+    scenario.writeTopicsFile('sources/decoy-effect/2.md', excerpt('section 2'));
+    await scenario.topics({ kind: 'sync' });
+
+    scenario.wikipedia.add({ ...DECOY, revisionId: '1000002' });
+    scenario.writeTopicsFile('sources/decoy-effect/2.md', excerpt('section 3, paragraph 1'));
+    const outcome = await scenario.topics({ kind: 'refresh', slug: 'decoy-effect' });
+
+    expect(outcome.report!.topics[0]!.sources.map((source) => source.outcome)).toEqual(['captured', 'captured']);
+    const snapshots = snapshotsOf(scenario, 'decoy-effect');
+    expect(snapshots.map((snapshot) => [snapshot.kind, snapshot.revision, snapshot.locator])).toEqual([
+      ['wikipedia', '1000001', null],
+      ['excerpt', null, 'section 2'],
+      ['wikipedia', '1000002', null],
+      ['excerpt', null, 'section 3, paragraph 1'],
+    ]);
   });
 
   it('stores nothing when the source has not changed, and refuses an unknown slug', async () => {

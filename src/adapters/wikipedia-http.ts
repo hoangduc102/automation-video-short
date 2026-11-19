@@ -9,7 +9,6 @@ export const WIKIPEDIA_USER_AGENT = 'auto-generate-short-video/0.1 (YouTube Shor
 const TIMEOUT_MS = 30_000;
 
 export interface HttpWikipediaClientOptions {
-  userAgent?: string;
   fetch?: typeof fetch;
 }
 
@@ -22,11 +21,9 @@ export interface HttpWikipediaClientOptions {
  * caller can tell a renamed article from the one it asked for.
  */
 export class HttpWikipediaClient implements WikipediaClient {
-  readonly #userAgent: string;
   readonly #fetch: typeof fetch;
 
   constructor(options: HttpWikipediaClientOptions = {}) {
-    this.#userAgent = options.userAgent ?? WIKIPEDIA_USER_AGENT;
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 
@@ -52,7 +49,7 @@ export class HttpWikipediaClient implements WikipediaClient {
     let response: Response;
     try {
       response = await this.#fetch(url, {
-        headers: { 'User-Agent': this.#userAgent, 'Api-User-Agent': this.#userAgent, Accept: 'application/json' },
+        headers: { 'User-Agent': WIKIPEDIA_USER_AGENT, 'Api-User-Agent': WIKIPEDIA_USER_AGENT, Accept: 'application/json' },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (error) {

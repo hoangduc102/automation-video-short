@@ -58,5 +58,9 @@ npm run topics -- refresh decoy-effect
   article shorter than 1500 characters, missing or invalid excerpt file. A Topic becomes a
   Ready Topic only when every one of its sources has a snapshot. The exit code is 0 when every
   source is fine and 65 when the bank is invalid (nothing is written) or a source is broken.
-- A Topic removed from YAML is deleted, unless a video references it: then it is kept and
-  never picked again.
+- A changed source becomes a new snapshot, and so does a new Wikipedia revision or a corrected
+  excerpt `locator` / `accessed_on` with the same text. When a source reverts to an earlier
+  version, that earlier snapshot becomes current again (`restored`). New videos always bind
+  the current snapshot of each source the Topic declares.
+- Nothing is ever deleted. A Topic removed from YAML keeps its snapshots and is never picked
+  again; declaring the same `slug` again brings it back with its runtime state.

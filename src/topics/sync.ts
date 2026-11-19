@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { Db } from '../db/database.ts';
-import { READY_SOURCES_SQL } from '../db/topics.ts';
+import { READY_SOURCES_SQL, snapshotContentHash, type SnapshotContent, type SourceKind, type TopicStatus } from '../db/topics.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { wikipediaArticleOf, wikipediaTitleKey } from '../domain/wikipedia-url.ts';
 import type { Clock } from '../ports/clock.ts';
@@ -10,7 +9,8 @@ import { readSourceExcerpt, type DeclaredSource, type DeclaredTopic } from './ba
 /** A Wikipedia article shorter than this is a stub, not a source (operator decision, 19/11/2026). */
 export const MIN_WIKIPEDIA_CHARS = 1500;
 
-export type TopicsScope = { kind: 'sync' } | { kind: 'refresh'; slug: string };
+/** `topics sync` covers the whole bank; `topics refresh <slug>` recaptures one Topic. */
+export type TopicsCommand = { kind: 'sync' } | { kind: 'refresh'; slug: string };
 
 export interface TopicsReport {
   topics: TopicReport[];
@@ -18,29 +18,31 @@ export interface TopicsReport {
 
 export interface TopicReport {
   slug: string;
-  /** Runtime status owned by the database (`ready`, `in_use`, `used`, `blocked`). */
-  status: string;
-  /** Every declared source has a Source Snapshot, the source half of a Ready Topic. */
+  status: TopicStatus;
+  /** Every declared source has a current Source Snapshot, the source half of a Ready Topic. */
   sourcesReady: boolean;
   /**
-   * Set when the Topic is no longer in YAML: `deleted` when no video referenced it,
-   * `retired` when videos do (it is kept, with no declared sources, so it is never picked).
+   * Set once, on the sync that finds the Topic gone from YAML. It is kept with its snapshots
+   * (ADR-0002) but has no declared sources any more, so it is never picked.
    */
-  removed?: 'deleted' | 'retired';
+  removedFromYaml?: true;
   sources: SourceReport[];
 }
 
 export interface SourceReport {
   url: string;
-  kind: 'wikipedia' | 'excerpt';
+  kind: SourceKind;
   /**
-   * `captured`: a new snapshot was stored; `unchanged`: the capture's content hash matched
-   * an existing snapshot of the URL, so nothing was stored; `kept`: a snapshot exists and sync does not recapture; `broken`: no capture.
+   * `captured`: a new snapshot was stored and is now current; `unchanged`: the capture is
+   * identical to the current snapshot; `restored`: it is identical to an earlier snapshot,
+   * which is current again (a revert); `kept`: sync left the current snapshot as it is;
+   * `broken`: nothing could be captured, see `problem`.
    */
-  outcome: 'captured' | 'unchanged' | 'kept' | 'broken';
+  outcome: 'captured' | 'unchanged' | 'restored' | 'kept' | 'broken';
   problem?: string;
   /** Advice that does not block readiness, e.g. an excerpt edited since its snapshot. */
   note?: string;
+  /** Wikipedia revision of the current snapshot. */
   revision?: string;
 }
 
@@ -51,18 +53,25 @@ interface SyncDeps {
   clock: Clock;
 }
 
+/** A source of one Topic, as captured from or checked against. */
+interface TopicSource {
+  topicId: number;
+  slug: string;
+  source: DeclaredSource;
+}
+
 /**
  * `topics sync` (whole bank) and `topics refresh <slug>` (one Topic). YAML owns the
  * editorial fields and the declared sources; the database owns runtime state, which is never
- * written here. Sync captures a Source Snapshot only for a declared source that has none;
- * refresh recaptures every source of the Topic. Snapshots are append-only (ADR-0002): a
- * capture whose content hash already exists stores nothing.
+ * written here, and nothing is ever deleted. Sync captures a Source Snapshot only for a
+ * declared source that has none; refresh recaptures every source of the Topic. Snapshots are
+ * append-only (ADR-0002): an identical capture stores nothing and only becomes current again.
  */
-export async function syncTopicBank(deps: SyncDeps, bank: readonly DeclaredTopic[], scope: TopicsScope): Promise<TopicsReport> {
-  const inScope = scope.kind === 'sync' ? bank : bank.filter((topic) => topic.slug === scope.slug);
+export async function syncTopicBank(deps: SyncDeps, bank: readonly DeclaredTopic[], command: TopicsCommand): Promise<TopicsReport> {
+  const inScope = command.kind === 'sync' ? bank : bank.filter((topic) => topic.slug === command.slug);
   const removed = writeTransaction(deps.db, () => {
     for (const topic of inScope) upsertTopic(deps, topic);
-    return scope.kind === 'sync' ? removeUndeclaredTopics(deps.db, new Set(bank.map((topic) => topic.slug))) : [];
+    return command.kind === 'sync' ? undeclareRemovedTopics(deps.db, new Set(bank.map((topic) => topic.slug))) : [];
   });
 
   const reports: TopicReport[] = [];
@@ -70,13 +79,18 @@ export async function syncTopicBank(deps: SyncDeps, bank: readonly DeclaredTopic
     const topicId = topicIdOf(deps.db, topic.slug);
     const sources: SourceReport[] = [];
     for (const source of topic.sources) {
-      sources.push(await captureSource(deps, topicId, topic.slug, source, scope.kind === 'refresh'));
+      sources.push(await captureSource(deps, { topicId, slug: topic.slug, source }, command.kind === 'refresh'));
     }
     reports.push({ slug: topic.slug, status: statusOf(deps.db, topicId), sourcesReady: sourcesReady(deps.db, topicId), sources });
   }
   return { topics: [...reports, ...removed] };
 }
 
+/**
+ * Inserts or updates the Topic's editorial fields and rewrites its declared sources, keeping
+ * the current snapshot of every URL still declared. A URL declared again after it was dropped
+ * gets its newest snapshot back as current; sync does not refetch it.
+ */
 function upsertTopic(deps: SyncDeps, topic: DeclaredTopic): void {
   const { db } = deps;
   db.prepare(
@@ -84,80 +98,82 @@ function upsertTopic(deps: SyncDeps, topic: DeclaredTopic): void {
      ON CONFLICT (slug) DO UPDATE SET title = excluded.title, category = excluded.category, angle_seed = excluded.angle_seed`,
   ).run(topic.slug, topic.title, topic.category, topic.angleSeed, deps.clock.now().toISOString());
   const topicId = topicIdOf(db, topic.slug);
+  const current = new Map(
+    (db.prepare(`SELECT url, snapshot_id FROM topic_sources WHERE topic_id = ?`).all(topicId) as { url: string; snapshot_id: number | null }[]).map(
+      (row) => [row.url, row.snapshot_id],
+    ),
+  );
   db.prepare(`DELETE FROM topic_sources WHERE topic_id = ?`).run(topicId);
-  const insert = db.prepare(`INSERT INTO topic_sources (topic_id, position, kind, url) VALUES (?, ?, ?, ?)`);
-  for (const source of topic.sources) insert.run(topicId, source.position, source.kind, source.url);
+  const newest = db.prepare(`SELECT MAX(id) FROM source_snapshots WHERE topic_id = ? AND url = ?`).pluck();
+  const insert = db.prepare(`INSERT INTO topic_sources (topic_id, position, kind, url, snapshot_id) VALUES (?, ?, ?, ?, ?)`);
+  for (const source of topic.sources) {
+    const snapshotId = current.get(source.url) ?? ((newest.get(topicId, source.url) as number | null) ?? null);
+    insert.run(topicId, source.position, source.kind, source.url, snapshotId);
+  }
 }
 
 /**
- * Topics in the database but no longer in YAML. One that a video references is never deleted
- * (ADR-0002): it loses its declared sources, so it can never be picked again, and its
- * snapshots stay for audit. One that nothing references is deleted with its snapshots.
+ * Topics in the database that YAML no longer declares lose their declared sources, so they
+ * are never picked again. They are never deleted (operator decision, 19/11/2026): their
+ * snapshots are append-only and may back videos, and an emptied YAML file must not destroy
+ * anything. Declaring the slug again brings the Topic back with its runtime state.
  */
-function removeUndeclaredTopics(db: Db, declared: ReadonlySet<string>): TopicReport[] {
-  const rows = db.prepare(`SELECT id, slug, status FROM topics ORDER BY slug`).all() as { id: number; slug: string; status: string }[];
+function undeclareRemovedTopics(db: Db, declared: ReadonlySet<string>): TopicReport[] {
+  const rows = db.prepare(`SELECT id, slug, status FROM topics ORDER BY slug`).all() as { id: number; slug: string; status: TopicStatus }[];
   const reports: TopicReport[] = [];
   for (const row of rows.filter((candidate) => !declared.has(candidate.slug))) {
-    const referenced = db.prepare(`SELECT 1 FROM videos WHERE topic_id = ? LIMIT 1`).get(row.id) !== undefined;
-    db.prepare(`DELETE FROM topic_sources WHERE topic_id = ?`).run(row.id);
-    if (!referenced) {
-      db.prepare(`DELETE FROM source_snapshots WHERE topic_id = ?`).run(row.id);
-      db.prepare(`DELETE FROM topics WHERE id = ?`).run(row.id);
-    }
-    reports.push({ slug: row.slug, status: row.status, sourcesReady: false, removed: referenced ? 'retired' : 'deleted', sources: [] });
+    if (db.prepare(`DELETE FROM topic_sources WHERE topic_id = ?`).run(row.id).changes === 0) continue;
+    reports.push({ slug: row.slug, status: row.status, sourcesReady: false, removedFromYaml: true, sources: [] });
   }
   return reports;
 }
 
-interface Capture {
-  text: string;
-  revision: string | null;
-  locator: string | null;
-  accessedOn: string | null;
-}
-
-async function captureSource(deps: SyncDeps, topicId: number, slug: string, source: DeclaredSource, recapture: boolean): Promise<SourceReport> {
-  const base = { url: source.url, kind: source.kind } as const;
-  const newest = newestSnapshot(deps.db, topicId, source.url);
-  if (newest !== undefined && !recapture) {
+async function captureSource(deps: SyncDeps, target: TopicSource, recapture: boolean): Promise<SourceReport> {
+  const base = { url: target.source.url, kind: target.source.kind } as const;
+  const current = currentSnapshot(deps.db, target);
+  if (current !== null && !recapture) {
+    const report = { ...base, outcome: 'kept' as const, ...revisionOf(current) };
     // Sync never recaptures, but an excerpt edited since its snapshot deserves a pointer.
-    if (source.kind === 'excerpt') {
-      const excerpt = readSourceExcerpt(deps.topicsDir, slug, source);
-      if (!('problem' in excerpt) && contentHash(excerpt.text) !== newest.content_hash) {
-        return { ...base, outcome: 'kept', note: `the excerpt file changed since its snapshot; run "topics refresh ${slug}" to capture it` };
+    if (target.source.kind === 'excerpt') {
+      const excerpt = captureExcerpt(deps.topicsDir, target);
+      if (!('problem' in excerpt) && snapshotContentHash(excerpt) !== current.content_hash) {
+        return { ...report, note: `the excerpt file changed since its snapshot; run "topics refresh ${target.slug}" to capture it` };
       }
     }
-    return { ...base, outcome: 'kept' };
+    return report;
   }
 
-  const captured = source.kind === 'wikipedia' ? await captureWikipedia(deps.wikipedia, source.url) : captureExcerpt(deps.topicsDir, slug, source);
+  const captured = target.source.kind === 'wikipedia' ? await captureWikipedia(deps.wikipedia, target.source.url) : captureExcerpt(deps.topicsDir, target);
   if ('problem' in captured) return { ...base, outcome: 'broken', problem: captured.problem };
 
-  const hash = contentHash(captured.text);
-  const inserted = writeTransaction(deps.db, () =>
-    deps.db
+  const hash = snapshotContentHash(captured);
+  const { inserted, snapshotId } = writeTransaction(deps.db, () => {
+    const result = deps.db
       .prepare(
         `INSERT INTO source_snapshots (topic_id, kind, url, revision, locator, accessed_on, text, content_hash, fetched_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (topic_id, url, content_hash) DO NOTHING`,
       )
-      .run(topicId, source.kind, source.url, captured.revision, captured.locator, captured.accessedOn, captured.text, hash, deps.clock.now().toISOString()),
-  );
-  return {
-    ...base,
-    outcome: inserted.changes > 0 ? 'captured' : 'unchanged',
-    ...(captured.revision === null ? {} : { revision: captured.revision }),
-  };
+      .run(target.topicId, target.source.kind, target.source.url, captured.revision, captured.locator, captured.accessedOn, captured.text, hash, deps.clock.now().toISOString());
+    const id = deps.db
+      .prepare(`SELECT id FROM source_snapshots WHERE topic_id = ? AND url = ? AND content_hash = ?`)
+      .pluck()
+      .get(target.topicId, target.source.url, hash) as number;
+    deps.db.prepare(`UPDATE topic_sources SET snapshot_id = ? WHERE topic_id = ? AND url = ?`).run(id, target.topicId, target.source.url);
+    return { inserted: result.changes > 0, snapshotId: id };
+  });
+  const outcome = inserted ? 'captured' : snapshotId === current?.id ? 'unchanged' : 'restored';
+  return { ...base, outcome, ...revisionOf(captured) };
 }
 
-async function captureWikipedia(wikipedia: WikipediaClient, url: string): Promise<Capture | { problem: string }> {
+async function captureWikipedia(wikipedia: WikipediaClient, url: string): Promise<SnapshotContent | { problem: string }> {
   const requested = wikipediaArticleOf(url);
   if (requested === null) return { problem: 'not a Wikipedia article URL' };
   let article;
   try {
     article = await wikipedia.fetchArticle(url);
   } catch (error) {
-    if (error instanceof WikipediaError && error.kind === 'not_found') return { problem: 'not found on Wikipedia (404); check the URL' };
+    if (error instanceof WikipediaError && error.kind === 'not_found') return { problem: `no such article on Wikipedia; check the URL (${error.message})` };
     if (error instanceof WikipediaError && error.kind === 'network') return { problem: `network error, try again: ${error.message}` };
     return { problem: `Wikipedia fetch failed: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -171,28 +187,32 @@ async function captureWikipedia(wikipedia: WikipediaClient, url: string): Promis
   return { text: article.text, revision: article.revisionId, locator: null, accessedOn: null };
 }
 
-function captureExcerpt(topicsDir: string, slug: string, source: DeclaredSource): Capture | { problem: string } {
-  const excerpt = readSourceExcerpt(topicsDir, slug, source);
+function captureExcerpt(topicsDir: string, target: TopicSource): SnapshotContent | { problem: string } {
+  const excerpt = readSourceExcerpt(topicsDir, target.slug, target.source);
   if ('problem' in excerpt) return excerpt;
   return { text: excerpt.text, revision: null, locator: excerpt.locator, accessedOn: excerpt.accessedOn };
 }
 
-function contentHash(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+function revisionOf(content: { revision: string | null }): { revision?: string } {
+  return content.revision === null ? {} : { revision: content.revision };
 }
 
 function topicIdOf(db: Db, slug: string): number {
   return db.prepare(`SELECT id FROM topics WHERE slug = ?`).pluck().get(slug) as number;
 }
 
-function statusOf(db: Db, topicId: number): string {
-  return db.prepare(`SELECT status FROM topics WHERE id = ?`).pluck().get(topicId) as string;
+function statusOf(db: Db, topicId: number): TopicStatus {
+  return db.prepare(`SELECT status FROM topics WHERE id = ?`).pluck().get(topicId) as TopicStatus;
 }
 
-function newestSnapshot(db: Db, topicId: number, url: string): { content_hash: string } | undefined {
-  return db
-    .prepare(`SELECT content_hash FROM source_snapshots WHERE topic_id = ? AND url = ? ORDER BY id DESC LIMIT 1`)
-    .get(topicId, url) as { content_hash: string } | undefined;
+function currentSnapshot(db: Db, target: TopicSource): { id: number; content_hash: string; revision: string | null } | null {
+  const row = db
+    .prepare(
+      `SELECT s.id, s.content_hash, s.revision FROM topic_sources ts JOIN source_snapshots s ON s.id = ts.snapshot_id
+       WHERE ts.topic_id = ? AND ts.url = ?`,
+    )
+    .get(target.topicId, target.source.url) as { id: number; content_hash: string; revision: string | null } | undefined;
+  return row ?? null;
 }
 
 /** The source half of a Ready Topic, the same rule admission applies. */

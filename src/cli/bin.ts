@@ -20,6 +20,7 @@ import { seedFixtureTopic } from '../dev/seed.ts';
 import { runSmoke } from '../dev/smoke.ts';
 import type { LogSink } from '../logging/logger.ts';
 import { runOnce, type WorkPorts } from '../pipeline/run-once.ts';
+import { ExitCode } from '../process/exit-codes.ts';
 import { runTopics, type TopicsCommand } from '../topics/run-topics.ts';
 
 /** This file lives at `<project>/src/cli/bin.ts`. */
@@ -27,14 +28,13 @@ const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const COMMANDS = ['run-once', 'approver', 'topics', 'seed-fixture', 'ensure-browser', 'smoke', 'bundle-remotion'] as const;
 type Command = (typeof COMMANDS)[number];
 const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>\n       bin.ts topics sync\n       bin.ts topics refresh <slug>`;
-const EX_USAGE = 64;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const topicsCommand = command === 'topics' ? parseTopicsCommand(rest) : null;
   if (!COMMANDS.includes(command as Command) || (command === 'topics' ? topicsCommand === null : rest.length > 0)) {
     process.stderr.write(`${USAGE}\n`);
-    return EX_USAGE;
+    return ExitCode.USAGE;
   }
   // An explicit ENV_FILE is relative to where the command was typed; everything else (the
   // default .env, DATA_DIR, the renderer's browser) is relative to the project root, so a
@@ -166,7 +166,7 @@ async function bundleRemotion(): Promise<number> {
   const outDir = process.env.REMOTION_BUNDLE_DIR?.trim();
   if (!outDir) {
     process.stderr.write('bundle-remotion: set REMOTION_BUNDLE_DIR to the output directory\n');
-    return EX_USAGE;
+    return ExitCode.USAGE;
   }
   process.stdout.write(`bundle-remotion: ${await bundleRemotionProject(resolve(outDir))}\n`);
   return 0;

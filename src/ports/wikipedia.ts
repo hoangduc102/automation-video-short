@@ -7,7 +7,11 @@ export interface WikipediaArticle {
   text: string;
 }
 
-/** Wikipedia REST API with a proper User-Agent (plan §6.2). Rejects with WikipediaError. */
+/**
+ * Wikipedia's official API with a proper User-Agent (plan §6.2, ADR-0016): the article's plain
+ * text and current revision, following redirects to the canonical title. Rejects with
+ * WikipediaError.
+ */
 export interface WikipediaClient {
   fetchArticle(titleOrUrl: string): Promise<WikipediaArticle>;
 }

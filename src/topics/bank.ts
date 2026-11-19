@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, parseDocument } from 'yaml';
 import { z } from 'zod';
+import type { SourceKind } from '../db/topics.ts';
 import { isWikipediaHost, wikipediaArticleOf } from '../domain/wikipedia-url.ts';
 
 /**
@@ -30,7 +31,7 @@ export interface DeclaredTopic {
 export interface DeclaredSource {
   /** 1-based position in the YAML list; also names the Source Excerpt file. */
   position: number;
-  kind: 'wikipedia' | 'excerpt';
+  kind: SourceKind;
   url: string;
 }
 
@@ -161,7 +162,13 @@ export function readSourceExcerpt(dir: string, slug: string, source: DeclaredSou
   const relative = excerptPath(slug, source.position);
   const file = join(dir, relative);
   if (!existsSync(file)) return { problem: `missing excerpt file topics/${relative}` };
-  const content = readFileSync(file, 'utf8').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    return { problem: `cannot read topics/${relative}: ${(error as Error).message}` };
+  }
+  const content = raw.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   const match = /^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/.exec(content);
   if (!match) return { problem: `topics/${relative} must start with front matter (---, url, accessed_on, locator, ---)` };
   let frontMatter: unknown;

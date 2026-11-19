@@ -157,11 +157,12 @@ CREATE TABLE heartbeat (
 
 /**
  * Migration 2 adds `topic_sources`: the sources each Topic declares in `topics/*.yaml`, owned
- * by YAML and rewritten by `topics sync` (ticket 04, operator decision of 19/11/2026). A Ready
- * Topic has at least one declared source and a Source Snapshot for every one of them, and a
- * new video binds the newest snapshot of each declared URL; snapshots of a URL removed from
- * YAML stay for audit but are no longer bound. Existing snapshots are backfilled as declared
- * sources so a database seeded before this migration keeps its Ready Topics.
+ * by YAML and rewritten by `topics sync` (ticket 04, operator decisions of 19/11/2026).
+ * `snapshot_id` is the source's current snapshot, the result of its latest capture, even when
+ * that capture matched an older snapshot (a revert). A Ready Topic declares at least one source
+ * and every declared source has a current snapshot; a new video binds those. Existing snapshots
+ * are backfilled as declared sources (current = newest) so a database seeded before this
+ * migration keeps its Ready Topics.
  */
 const SCHEMA_V2 = `
 CREATE TABLE topic_sources (
@@ -169,14 +170,20 @@ CREATE TABLE topic_sources (
   position INTEGER NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('wikipedia','excerpt')),
   url TEXT NOT NULL,
+  snapshot_id INTEGER REFERENCES source_snapshots(id),
   PRIMARY KEY (topic_id, position),
   UNIQUE (topic_id, url)
 );
 
-INSERT INTO topic_sources (topic_id, position, kind, url)
-SELECT f.topic_id, ROW_NUMBER() OVER (PARTITION BY f.topic_id ORDER BY f.first_id), k.kind, f.url
-FROM (SELECT topic_id, url, MIN(id) AS first_id FROM source_snapshots GROUP BY topic_id, url) f
-JOIN source_snapshots k ON k.id = f.first_id;
+INSERT INTO topic_sources (topic_id, position, kind, url, snapshot_id)
+SELECT per_url.topic_id,
+       ROW_NUMBER() OVER (PARTITION BY per_url.topic_id ORDER BY per_url.first_id),
+       first_snapshot.kind, per_url.url, per_url.newest_id
+FROM (
+  SELECT topic_id, url, MIN(id) AS first_id, MAX(id) AS newest_id
+  FROM source_snapshots GROUP BY topic_id, url
+) per_url
+JOIN source_snapshots first_snapshot ON first_snapshot.id = per_url.first_id;
 `;
 
 /** Ordered schema migrations; `PRAGMA user_version` records how many have been applied. */

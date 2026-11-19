@@ -111,7 +111,7 @@ Pipeline là worker điều khiển bằng trạng thái. Mỗi lần cron chạ
 - Với mỗi chủ đề, chuẩn bị trước văn bản từ nguồn được phép (xem ADR-0016):
   - **Wikipedia:** lấy tự động qua API chính thức của Wikipedia (User-Agent chuẩn, ghi revision ID và URL). Cụ thể là MediaWiki Action API (`action=query`, TextExtracts `explaintext` kèm `revisions`), vì các endpoint REST chỉ trả HTML hoặc tóm tắt trong khi Lớp 1 cần văn bản thuần của cả bài (người vận hành chốt ngày 19/11/2026, xem ADR-0016). Bài ngắn hơn 1.500 ký tự bị coi là quá ngắn.
   - **Nguồn ngoài Wikipedia** (tài liệu doanh nghiệp công khai, nghiên cứu truy cập mở): bạn dán tay đoạn văn cần cho claim vào `topics/sources/<slug>/<n>.md`, kèm URL gốc, ngày truy cập và vị trí trang/mục (Source Excerpt). Chỉ giữ đoạn cần thiết, không chép cả tài liệu. Bộ trích xuất HTML/PDF tự động hoãn tới Giai đoạn 3.
-- **Thời điểm chụp snapshot:** lệnh `topics sync` (YAML → SQLite, idempotent theo `slug`) chụp snapshot cho mọi nguồn chưa có snapshot. Muốn chụp lại thì chạy `topics refresh <slug>`. URL hỏng, bài bị đổi tên hay bài quá ngắn được báo lỗi rõ cho từng nguồn, và topic đó không vào trạng thái `ready` cho tới khi mọi nguồn đã có snapshot. Khi tạo video, hệ thống gắn snapshot mới nhất của topic vào `video_snapshots` (ADR-0002).
+- **Thời điểm chụp snapshot:** lệnh `topics sync` (YAML → SQLite, idempotent theo `slug`) chụp snapshot cho mọi nguồn chưa có snapshot. Muốn chụp lại thì chạy `topics refresh <slug>`. URL hỏng, bài bị đổi tên hay bài quá ngắn được báo lỗi rõ cho từng nguồn, và topic đó không thành Ready Topic cho tới khi mọi nguồn đã có snapshot. Khi tạo video, hệ thống gắn snapshot hiện hành của từng nguồn đang khai báo (kết quả lần chụp gần nhất, kể cả khi trùng một snapshot cũ do revert) vào `video_snapshots` (ADR-0002). Topic bị gỡ khỏi YAML không bao giờ bị xóa, chỉ không được chọn nữa (người vận hành chốt ngày 19/11/2026).
 - Wikipedia theo giấy phép CC BY-SA: ghi nguồn trong mô tả video, không chép nguyên văn dài.
 - Ưu tiên nghiên cứu gốc và báo cáo chính thức hơn bài tổng hợp. Mỗi con số trong kịch bản cần ít nhất một nguồn như vậy hoặc một bài Wikipedia có dẫn nguồn.
 - Reddit không dùng làm nguồn nội dung (điều khoản dữ liệu và rủi ro bị chặn IP). Bạn có thể đọc thủ công để lấy ý tưởng.
@@ -365,19 +365,20 @@ CREATE TABLE source_snapshots (
   locator TEXT,                            -- trang/mục của Source Excerpt
   accessed_on TEXT,                        -- ngày truy cập ghi trong file trích đoạn
   text TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
+  content_hash TEXT NOT NULL,              -- SHA-256 của text, revision, locator, accessed_on
   fetched_at TEXT NOT NULL,
   UNIQUE (topic_id, url, content_hash)
 );
 
 -- Nguồn topic khai báo trong YAML; YAML sở hữu, topics sync ghi lại mỗi lần (ADR-0002, ticket 04).
--- Ready Topic: có ít nhất 1 nguồn và nguồn nào cũng có snapshot. Video mới gắn snapshot
--- mới nhất của từng URL đang khai báo.
+-- Ready Topic: có ít nhất 1 nguồn và nguồn nào cũng có snapshot hiện hành. Video mới gắn
+-- snapshot hiện hành của từng nguồn đang khai báo.
 CREATE TABLE topic_sources (
   topic_id INTEGER NOT NULL REFERENCES topics(id),
   position INTEGER NOT NULL,               -- thứ tự trong YAML, cũng là <n> của file trích đoạn
   kind TEXT NOT NULL CHECK (kind IN ('wikipedia','excerpt')),
   url TEXT NOT NULL,
+  snapshot_id INTEGER REFERENCES source_snapshots(id),  -- snapshot hiện hành: kết quả lần chụp gần nhất
   PRIMARY KEY (topic_id, position),
   UNIQUE (topic_id, url)
 );

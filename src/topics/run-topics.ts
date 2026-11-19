@@ -5,9 +5,9 @@ import type { Clock } from '../ports/clock.ts';
 import type { WikipediaClient } from '../ports/wikipedia.ts';
 import { ExitCode } from '../process/exit-codes.ts';
 import { loadTopicBank, TopicBankError } from './bank.ts';
-import { syncTopicBank, type TopicReport, type TopicsReport, type TopicsScope } from './sync.ts';
+import { syncTopicBank, type TopicReport, type TopicsCommand, type TopicsReport } from './sync.ts';
 
-export type TopicsCommand = TopicsScope;
+export type { TopicsCommand } from './sync.ts';
 
 export interface TopicsDeps {
   env: Env;
@@ -67,7 +67,7 @@ export async function runTopics(deps: TopicsDeps): Promise<TopicsOutcome> {
 }
 
 function formatReport(command: TopicsCommand, report: TopicsReport): string[] {
-  const declared = report.topics.filter((topic) => topic.removed === undefined);
+  const declared = report.topics.filter((topic) => topic.removedFromYaml === undefined);
   const ready = declared.filter((topic) => topic.sourcesReady).length;
   const brokenSources = declared.flatMap((topic) => topic.sources).filter((source) => source.outcome === 'broken').length;
   const name = command.kind === 'sync' ? 'topics sync' : `topics refresh ${command.slug}`;
@@ -77,8 +77,7 @@ function formatReport(command: TopicsCommand, report: TopicsReport): string[] {
 }
 
 function formatTopic(topic: TopicReport): string[] {
-  if (topic.removed === 'deleted') return [`${topic.slug}: deleted (no longer in YAML, no video referenced it)`];
-  if (topic.removed === 'retired') return [`${topic.slug}: retired (no longer in YAML; kept because videos reference it, never picked again)`];
+  if (topic.removedFromYaml) return [`${topic.slug}: no longer in YAML; kept with its snapshots, never picked again`];
   const head = topic.sourcesReady
     ? `${topic.slug}: every source has a snapshot (status ${topic.status})`
     : `${topic.slug}: NOT READY, a source has no snapshot (status ${topic.status})`;

@@ -20,13 +20,11 @@ export function wikipediaArticleOf(raw: string): { host: string; title: string }
   if (url.protocol !== 'https:' || !isWikipediaHost(url) || !url.pathname.startsWith('/wiki/')) return null;
   let title: string;
   try {
-    title = decodeURIComponent(url.pathname.slice('/wiki/'.length));
+    title = spacedTitle(decodeURIComponent(url.pathname.slice('/wiki/'.length)));
   } catch {
     return null;
   }
-  title = title.replaceAll('_', ' ').replace(/\s+/g, ' ').trim();
-  if (title === '') return null;
-  return { host: url.hostname, title };
+  return title === '' ? null : { host: url.hostname, title };
 }
 
 /**
@@ -35,6 +33,10 @@ export function wikipediaArticleOf(raw: string): { host: string; title: string }
  * comes back under another key was redirected (the article was renamed).
  */
 export function wikipediaTitleKey(title: string): string {
-  const spaced = title.replaceAll('_', ' ').replace(/\s+/g, ' ').trim();
+  const spaced = spacedTitle(title);
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function spacedTitle(title: string): string {
+  return title.replaceAll('_', ' ').replace(/\s+/g, ' ').trim();
 }
