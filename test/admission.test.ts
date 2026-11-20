@@ -1,9 +1,64 @@
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import { LlmError } from '../src/ports/llm.ts';
 import { ExitCode } from '../src/process/exit-codes.ts';
 import { FakeRandomSource } from './fakes/fake-random.ts';
 import type { Scenario } from './harness.ts';
 import { addTopic, historyScenario as admissionScenario, insertVideo, newVideos, passGate1 } from './pipeline-history.ts';
+
+/**
+ * Stands in for the other process: from a worker thread (the SQLite busy wait would block
+ * this one), takes `BEGIN IMMEDIATE`, inserts a video in `SCRIPT_REVIEW` for `topicId`, holds
+ * the uncommitted row for `ms`, then commits. Resolves once the lock is held.
+ */
+async function draftInAnotherProcess(file: string, topicId: number, ms: number): Promise<{ committed: Promise<void> }> {
+  const worker = new Worker(
+    `const { workerData, parentPort } = require('node:worker_threads');
+     const Database = require(workerData.modulePath);
+     const db = new Database(workerData.file);
+     db.exec('BEGIN IMMEDIATE');
+     db.prepare(\`INSERT INTO videos (id, topic_id, state, state_updated_at, block_no, target_seconds, tg_message_id, created_at)
+                 VALUES ('existingother', ?, 'SCRIPT_REVIEW', '2026-11-18T03:00:00.000Z', 0, 25, 1, '2026-11-18T03:00:00.000Z')\`)
+       .run(workerData.topicId);
+     parentPort.postMessage('locked');
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, workerData.ms);
+     db.exec('COMMIT');
+     db.close();`,
+    { eval: true, workerData: { file, topicId, ms, modulePath: createRequire(import.meta.url).resolve('better-sqlite3') } },
+  );
+  const committed = new Promise<void>((resolve, reject) => {
+    worker.once('error', reject);
+    worker.once('exit', () => resolve());
+  });
+  await new Promise<void>((resolve, reject) => {
+    worker.once('message', () => resolve());
+    worker.once('error', reject);
+  });
+  return { committed };
+}
+
+describe('admission: one BEGIN IMMEDIATE transaction', () => {
+  it('re-checks the rules inside its write transaction, so a draft committed meanwhile by another process wins', async () => {
+    const { scenario, db } = await admissionScenario({ WARMUP_MODE: 'false', MAX_IN_FLIGHT: '5', WEEKLY_TARGET: '9' });
+    const other = addTopic(db, 'other-process', 'scarcity', { status: 'in_use' });
+    addTopic(db, 'ready', 'pricing');
+    // Long enough to outlast run-once up to admission, well inside busy_timeout (5 s).
+    const draft = await draftInAnotherProcess(join(scenario.dataDir, 'system.db'), other, 1500);
+
+    await scenario.runOnce();
+    await draft.committed;
+
+    // The check before the health check saw no draft (the row was not committed yet), so the
+    // run went on to admission; admission waited for the write lock and then refused.
+    expect(scenario.llm.healthChecks).toHaveLength(1);
+    expect(scenario.llm.calls.filter((call) => call.purpose === 'brief')).toEqual([]);
+    expect(newVideos(scenario)).toEqual([]);
+    const states = scenario.openDb().prepare(`SELECT id, state FROM videos ORDER BY id`).all();
+    expect(states).toEqual([{ id: 'existingother', state: 'SCRIPT_REVIEW' }]);
+  });
+});
 
 describe('admission: WIP and In-Flight limits', () => {
   it('admits nothing while MAX_IN_FLIGHT videos are in flight, Parked Failures included', async () => {
