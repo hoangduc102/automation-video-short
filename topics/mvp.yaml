@@ -1,0 +1,229 @@
+# MVP Topic bank draft: 30 Topics, 6 per category of plan §6.1.
+# Drafted with an LLM on 2026-11-20 for the operator to review (plan §6.1: the operator
+# finalizes every entry). Delete or edit entries before running `npm run topics -- sync`.
+#
+# Every source was checked on 2026-11-20 through the MediaWiki Action API with the project's
+# own Wikipedia adapter: the article exists, is not a redirect, and has more than 1500
+# characters of plain text. Comments give its length and how many figures it contains.
+# Sources are kept under about 19,000 characters because the whole article goes into the
+# brief and script prompts, and Groq's free tier allows 8,000 tokens per minute.
+
+# --- pricing ---
+
+- slug: decoy-effect
+  title: Why a useless third option sells the middle one
+  category: pricing
+  angle_seed: An inferior option exists only to make another look better
+  sources:
+    - url: https://en.wikipedia.org/wiki/Decoy_effect # 5,531 chars, 12 figures
+
+- slug: charm-pricing
+  title: Why prices end in .99
+  category: pricing
+  angle_seed: The left-digit effect and what a price ending signals
+  sources:
+    - url: https://en.wikipedia.org/wiki/Psychological_pricing # 15,161 chars, 110 figures
+
+- slug: shrinkflation
+  title: Same price, smaller pack
+  category: pricing
+  angle_seed: Why shrinking the product feels less painful than raising the price
+  sources:
+    - url: https://en.wikipedia.org/wiki/Shrinkflation # 14,102 chars, 121 figures
+
+- slug: loss-leader
+  title: The product stores sell at a loss on purpose
+  category: pricing
+  angle_seed: Losing money on one item to win the whole basket
+  sources:
+    - url: https://en.wikipedia.org/wiki/Loss_leader # 9,733 chars, 27 figures
+
+- slug: product-bundling
+  title: Why bundles make you spend more
+  category: pricing
+  angle_seed: Bundling hides individual prices and shifts the comparison
+  sources:
+    - url: https://en.wikipedia.org/wiki/Product_bundling # 18,726 chars, 86 figures
+
+- slug: price-skimming
+  title: Why new gadgets launch at their highest price
+  category: pricing
+  angle_seed: Selling to the most eager buyers first, then lowering the price
+  sources:
+    - url: https://en.wikipedia.org/wiki/Price_skimming # 6,985 chars, 18 figures
+
+# --- cognitive-bias ---
+
+- slug: overchoice
+  title: Why more choice can sell less
+  category: cognitive-bias
+  angle_seed: Too many options make deciding feel costly
+  sources:
+    - url: https://en.wikipedia.org/wiki/Overchoice # 7,919 chars, 10 figures
+
+- slug: framing-effect
+  title: 90% fat-free or 10% fat
+  category: cognitive-bias
+  angle_seed: The same fact, framed as a gain or a loss, changes the choice
+  sources:
+    - url: https://en.wikipedia.org/wiki/Framing_effect_(psychology) # 17,694 chars, 39 figures
+
+- slug: ikea-effect
+  title: Why you value what you build yourself
+  category: cognitive-bias
+  angle_seed: Effort makes people overvalue their own creations
+  sources:
+    - url: https://en.wikipedia.org/wiki/IKEA_effect # 17,480 chars, 23 figures
+
+- slug: mere-exposure-effect
+  title: Why ads repeat the same thing
+  category: cognitive-bias
+  angle_seed: Familiarity alone makes things more likeable
+  sources:
+    - url: https://en.wikipedia.org/wiki/Mere-exposure_effect # 12,535 chars, 15 figures
+
+- slug: social-proof
+  title: Why a crowd makes you trust a product
+  category: cognitive-bias
+  angle_seed: People copy others when they are unsure what to choose
+  sources:
+    - url: https://en.wikipedia.org/wiki/Social_proof # 9,258 chars, 8 figures
+
+- slug: peak-end-rule
+  title: Why the ending decides how you remember a purchase
+  category: cognitive-bias
+  angle_seed: Memory keeps the peak and the end, not the average
+  sources:
+    - url: https://en.wikipedia.org/wiki/Peak%E2%80%93end_rule # 17,132 chars, 22 figures
+
+# --- scarcity ---
+
+- slug: scarcity-principle
+  title: Why "only 3 left" makes you buy
+  category: scarcity
+  angle_seed: Scarce things look more valuable
+  sources:
+    - url: https://en.wikipedia.org/wiki/Scarcity_(social_psychology) # 12,877 chars, 98 figures
+
+- slug: fomo-marketing
+  title: How fear of missing out sells
+  category: scarcity
+  angle_seed: The worry that others get something you do not
+  sources:
+    - url: https://en.wikipedia.org/wiki/Fear_of_missing_out # 16,651 chars, 18 figures
+
+- slug: artificial-scarcity
+  title: When scarcity is made on purpose
+  category: scarcity
+  angle_seed: Limiting supply of something that could be plentiful
+  sources:
+    - url: https://en.wikipedia.org/wiki/Artificial_scarcity # 9,588 chars, 2 figures
+
+- slug: birkin-bag
+  title: The bag you cannot simply buy
+  category: scarcity
+  angle_seed: Waitlists and limited access as a luxury strategy
+  sources:
+    - url: https://en.wikipedia.org/wiki/Birkin_bag # 11,710 chars, 58 figures
+
+- slug: special-editions
+  title: Why limited editions sell out
+  category: scarcity
+  angle_seed: A fixed run turns a product into a collectible
+  sources:
+    - url: https://en.wikipedia.org/wiki/Special_edition # 12,649 chars, 29 figures
+
+- slug: veblen-goods
+  title: Products people want more when they cost more
+  category: scarcity
+  angle_seed: When a high price is the point
+  sources:
+    - url: https://en.wikipedia.org/wiki/Veblen_good # 5,768 chars, 3 figures
+
+# --- brand-case ---
+
+- slug: crocs-comeback
+  title: How Crocs came back from being mocked
+  category: brand-case
+  angle_seed: Leaning into the ugly instead of hiding it
+  sources:
+    - url: https://en.wikipedia.org/wiki/Crocs # 14,932 chars, 133 figures
+
+- slug: dollar-shave-club
+  title: How one video sold a razor subscription
+  category: brand-case
+  angle_seed: A direct-to-consumer challenger against established razor brands
+  sources:
+    - url: https://en.wikipedia.org/wiki/Dollar_Shave_Club # 5,418 chars, 49 figures
+
+- slug: supreme-drops
+  title: Why people queue for a T-shirt
+  category: brand-case
+  angle_seed: Weekly drops and small runs as a brand engine
+  sources:
+    - url: https://en.wikipedia.org/wiki/Supreme_(brand) # 7,927 chars, 67 figures
+
+- slug: crystal-pepsi
+  title: The clear cola that confused everyone
+  category: brand-case
+  angle_seed: When a product's look contradicts what buyers expect it to taste like
+  sources:
+    - url: https://en.wikipedia.org/wiki/Crystal_Pepsi # 11,352 chars, 83 figures
+
+- slug: liquid-death
+  title: Selling canned water like a heavy metal band
+  category: brand-case
+  angle_seed: Branding a commodity so it stands out on the shelf
+  sources:
+    - url: https://en.wikipedia.org/wiki/Liquid_Death # 6,570 chars, 63 figures
+
+- slug: pumpkin-spice-latte
+  title: How a seasonal drink became a season
+  category: brand-case
+  angle_seed: A product that is only available for part of the year
+  sources:
+    - url: https://en.wikipedia.org/wiki/Pumpkin_spice_latte # 6,018 chars, 44 figures
+
+# --- marketing-tactic ---
+
+- slug: upselling
+  title: "Would you like to make that a large?"
+  category: marketing-tactic
+  angle_seed: Offering a bigger version at the moment of purchase
+  sources:
+    - url: https://en.wikipedia.org/wiki/Upselling # 8,222 chars, 25 figures
+
+- slug: cross-selling
+  title: Why the checkout suggests one more thing
+  category: marketing-tactic
+  angle_seed: Selling a related product to someone already buying
+  sources:
+    - url: https://en.wikipedia.org/wiki/Cross-selling # 4,157 chars, 9 figures
+
+- slug: influencer-marketing
+  title: Why brands pay creators instead of running ads
+  category: marketing-tactic
+  angle_seed: Borrowed trust from a person the audience already follows
+  sources:
+    - url: https://en.wikipedia.org/wiki/Influencer_marketing # 18,352 chars, 49 figures
+
+- slug: dark-patterns
+  title: The buttons designed to make you click yes
+  category: marketing-tactic
+  angle_seed: Interface design that steers choices; how to spot it
+  sources:
+    - url: https://en.wikipedia.org/wiki/Dark_pattern # 18,346 chars, 94 figures
+
+- slug: freemium
+  title: Why so many apps are free
+  category: marketing-tactic
+  angle_seed: A free tier as the funnel to paying users
+  sources:
+    - url: https://en.wikipedia.org/wiki/Freemium # 7,977 chars, 26 figures
+
+- slug: referral-marketing
+  title: Why apps pay you to invite friends
+  category: marketing-tactic
+  angle_seed: Customers recruiting customers
+  sources:
+    - url: https://en.wikipedia.org/wiki/Referral_marketing # 11,437 chars, 11 figures
