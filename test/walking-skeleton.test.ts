@@ -83,7 +83,7 @@ describe('walking skeleton: admission to Gate 1', () => {
       expect(button.callbackData).toMatch(new RegExp(`^[a-z0-9]{2,4}:${nonce}$`));
       expect(Buffer.byteLength(button.callbackData)).toBeLessThanOrEqual(64);
     }
-    expect(buttonsOf(gate1).all.map((button) => button.text)).toEqual(['Duyệt kịch bản', 'Loại']);
+    expect(buttonsOf(gate1).all.map((button) => button.text)).toEqual(['Duyệt kịch bản', 'Sửa', 'Loại']);
   });
 
   it('admits nothing new while a video is still in the scripting phase', async () => {

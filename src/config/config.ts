@@ -47,6 +47,8 @@ export interface CommonConfig {
     maxInFlight: number;
     weeklyTarget: number;
     pendingTtlHours: number;
+    /** Days a rejected Topic waits before it can be picked again (ADR-0009 §1, ADR-0015 §3). */
+    rejectCooldownDays: number;
     durationBuckets: number[];
     wpmBase: number;
     pauseMs: number;
@@ -176,6 +178,7 @@ function readCommon(reader: EnvReader): CommonConfig {
       maxInFlight: reader.int('MAX_IN_FLIGHT', 2, { min: 1 }),
       weeklyTarget: reader.int('WEEKLY_TARGET', 4, { min: 1 }),
       pendingTtlHours: reader.int('PENDING_TTL_HOURS', 48, { min: 1 }),
+      rejectCooldownDays: reader.int('REJECT_COOLDOWN_DAYS', 14, { min: 0 }),
       durationBuckets: readDurationBuckets(reader),
       wpmBase: reader.number('WPM_BASE', 2.6, { min: 0.5, max: 10 }),
       pauseMs: reader.int('PAUSE_MS', 250, { min: 0 }),

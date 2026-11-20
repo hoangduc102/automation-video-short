@@ -16,6 +16,12 @@ export interface VideoRecord {
   target_seconds: number;
   brief_json: string | null;
   script_json: string | null;
+  /** The first verified script sent to Gate 1, frozen for edit metrics (ADR-0010 §4). */
+  script_original_json: string | null;
+  /** Starts at 1; each accepted Gate 1 edit adds one (ADR-0010 §3). */
+  script_version: number;
+  /** Message IDs of the current version's Edit Sheet, as a JSON array; null when none was sent. */
+  edit_sheet_message_ids_json: string | null;
   llm_model: string | null;
   /** The model(s) whose `verify` and `policy` answers passed the script, for Gate 1 (ADR-0002). */
   verifier_llm_model: string | null;
@@ -150,6 +156,28 @@ export function setColumns(db: Db, videoId: string, columns: Record<string, stri
 /** Stores a redacted, bounded description of the failure on the video (`videos.error`). */
 export function recordVideoError(db: Db, log: Logger, videoId: string, error: unknown): void {
   setColumns(db, videoId, { error: log.redact(describeError(error)).slice(0, 2000) });
+}
+
+/** Rejections at either gate after which a Topic is blocked (ADR-0009 §1, ADR-0015 §3). */
+const REJECTIONS_TO_BLOCK = 2;
+
+/**
+ * Topic consequence of SCRIPT_REJECTED and VIDEO_REJECTED (plan §10.1, ADR-0015 §3): back to
+ * ready with `cooldown_until` and `reject_count + 1`; blocked on the second rejection at either
+ * gate. Call in the transaction of the rejection. Returns the Topic's slug and new status.
+ */
+export function releaseTopicAfterRejection(
+  db: Db,
+  topicId: number,
+  cooldownUntil: string,
+): { slug: string; status: 'ready' | 'blocked' } {
+  return db
+    .prepare(
+      `UPDATE topics SET reject_count = reject_count + 1, cooldown_until = @cooldownUntil,
+         status = CASE WHEN reject_count + 1 >= @block THEN 'blocked' ELSE 'ready' END
+       WHERE id = @topicId RETURNING slug, status`,
+    )
+    .get({ topicId, cooldownUntil, block: REJECTIONS_TO_BLOCK }) as { slug: string; status: 'ready' | 'blocked' };
 }
 
 /**

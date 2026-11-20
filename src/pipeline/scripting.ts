@@ -5,7 +5,6 @@ import {
   recordVideoError,
   releaseTopicAfterLlmFailure,
   replaceClaims,
-  scriptOf,
   setColumns,
 } from '../db/videos.ts';
 import { loadSourcePack } from '../db/source-pack.ts';
@@ -14,7 +13,7 @@ import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
 import type { SourcePackEntry } from '../domain/source-pack.ts';
 import type { VideoState } from '../domain/video-states.ts';
-import { gate1Message, type ClaimSource } from '../gates/messages.ts';
+import { sendGate1Message } from '../gates/gate1.ts';
 import type { PipelineContext } from './context.ts';
 import { generate, type LlmContext } from '../llm/generation.ts';
 import { checkLayer2, layer2ModelsOf } from '../llm/layer2.ts';
@@ -101,7 +100,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
   }
 
   // The script is final for Gate 1: freeze the original for edit metrics (ADR-0010).
-  db.prepare(`UPDATE videos SET script_original_json = script_json WHERE id = ?`).run(videoId);
+  db.prepare(`UPDATE videos SET script_original_json = script_json WHERE id = ? AND script_original_json IS NULL`).run(videoId);
   const nonce = enterReview(db, clock, ports.random, { videoId, from: 'SCRIPT_VERIFIED', to: 'SCRIPT_REVIEW' });
   if (nonce === null) throw new Error(`Video ${videoId} left SCRIPT_VERIFIED before Gate 1`);
   report.video(videoId, 'SCRIPT_REVIEW');
@@ -113,28 +112,8 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
  * message ID. A send failure is logged and left for the next run's resend.
  */
 export async function sendGate1(ctx: PipelineContext, videoId: string, nonce: string): Promise<void> {
-  const { db } = ctx;
-  const video = getVideo(db, videoId);
-  const topicTitle = db.prepare(`SELECT title FROM topics WHERE id = ?`).pluck().get(video.topic_id) as string;
-  const message = gate1Message({
-    videoId,
-    topicTitle,
-    brief: JSON.parse(video.brief_json!) as Brief,
-    script: scriptOf(video),
-    sources: claimSources(ctx, videoId),
-    generatorModel: video.llm_model,
-    verifierModel: video.verifier_llm_model,
-    // Independence comes from `llm_calls`, not from a column (ADR-0003 §2).
-    verifierIndependent: layer2ModelsOf(db, videoId).independent,
-    nonce,
-  });
   try {
-    const sent = await ctx.ports.telegram.sendMessage({
-      chatId: ctx.config.telegram.chatId,
-      text: message.text,
-      replyMarkup: message.replyMarkup,
-    });
-    db.prepare(`UPDATE videos SET tg_message_id = ? WHERE id = ? AND callback_nonce = ?`).run(sent.messageId, videoId, nonce);
+    await sendGate1Message({ db: ctx.db, telegram: ctx.ports.telegram, chatId: ctx.config.telegram.chatId }, videoId, nonce);
   } catch (error) {
     ctx.log.error(`gate1 message for ${videoId} was not sent; it is resent on the next run`, error);
     ctx.report.note(`Tin duyệt kịch bản của ${videoId} chưa gửi được; lần chạy sau sẽ gửi lại`);
@@ -148,15 +127,6 @@ export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
     step: 'gate1 resend',
     send: (videoId, nonce) => sendGate1(ctx, videoId, nonce),
   });
-}
-
-function claimSources(ctx: PipelineContext, videoId: string): ClaimSource[] {
-  return ctx.db
-    .prepare(
-      `SELECT c.id AS claimId, c.source_quote AS quote, s.url FROM claims c
-       JOIN source_snapshots s ON s.id = c.snapshot_id WHERE c.video_id = ? ORDER BY c.id`,
-    )
-    .all(videoId) as ClaimSource[];
 }
 
 /** Prompt markers `[snapshot:<id>]` and `[target_seconds:<n>]` are part of the contract. */

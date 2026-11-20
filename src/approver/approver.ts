@@ -2,17 +2,29 @@ import { loadApproverConfig, type ApproverConfig } from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase, type Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { findVideoByNonce, recordVideoError, setColumns, type VideoRecord } from '../db/videos.ts';
+import { findVideoByNonce, recordVideoError, releaseTopicAfterRejection, setColumns, type VideoRecord } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { GateAction, parseCallbackData } from '../gates/callback-data.ts';
 import { createLogger, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
+import type { LlmClient } from '../ports/llm.ts';
+import type { RandomSource } from '../ports/random.ts';
 import type { TelegramClient, TelegramUpdate, UpdateBatch } from '../ports/telegram.ts';
 import type { YouTubeClient } from '../ports/youtube.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { publishVideo, type PublishDeps } from './publish.ts';
+import { handleEditReply, recordEditMetrics, sendEditSheet, type EditDeps } from './script-edit.ts';
+
+interface Decision {
+  video: VideoRecord;
+  action: ButtonAction;
+  answer: string;
+}
+
+type CallbackUpdate = Extract<TelegramUpdate, { kind: 'callback_query' }>;
+type MessageUpdate = Extract<TelegramUpdate, { kind: 'message' }>;
 
 export const EXPIRED_BUTTON = 'Nút đã hết hạn';
 export const FAILED_BUTTON = 'Có lỗi khi ghi nhận, hãy bấm lại';
@@ -20,6 +32,10 @@ export const FAILED_BUTTON = 'Có lỗi khi ghi nhận, hãy bấm lại';
 export interface ApproverPorts {
   telegram: TelegramClient;
   clock: Clock;
+  /** Callback Nonces of the Gate 1 messages an accepted edit resends (ADR-0004). */
+  random: RandomSource;
+  /** Builds the LLM client that verifies Gate 1 edits with Layer 2 (ADR-0001 §3). */
+  llm: (config: ApproverConfig) => LlmClient;
   /** Builds the client bound to the token of `config.youtube.uploadTarget` (ADR-0013). */
   youtube: (config: ApproverConfig) => YouTubeClient;
 }
@@ -46,8 +62,8 @@ interface ButtonAction {
   from: VideoState;
   to: VideoState;
   answer: string;
-  /** Extra columns set in the same transaction as the CAS. */
-  set?: Record<string, string>;
+  /** Work in the same transaction as the CAS; may return the answer to show instead. */
+  apply?: (video: VideoRecord) => string | void;
   /** Background work after the decision is recorded and acknowledged. */
   after?: (video: VideoRecord) => Promise<void>;
 }
@@ -71,6 +87,7 @@ class ApproverCore implements Approver {
   readonly #config: ApproverConfig;
   readonly #ports: ApproverPorts;
   readonly #youtube: YouTubeClient;
+  readonly #llm: LlmClient;
   readonly #log: Logger;
   readonly #actions: Record<string, ButtonAction>;
   #background: Promise<void> = Promise.resolve();
@@ -80,16 +97,27 @@ class ApproverCore implements Approver {
     this.#config = config;
     this.#ports = ports;
     this.#youtube = ports.youtube(config);
+    this.#llm = ports.llm(config);
     this.#log = log;
     this.#actions = {
-      [GateAction.APPROVE_SCRIPT]: { from: 'SCRIPT_REVIEW', to: 'SCRIPT_APPROVED', answer: 'Đã duyệt kịch bản' },
-      // Topic cooldown and blocking on rejection arrive with ticket 08.
-      [GateAction.REJECT_SCRIPT]: { from: 'SCRIPT_REVIEW', to: 'SCRIPT_REJECTED', answer: 'Đã loại kịch bản' },
+      [GateAction.APPROVE_SCRIPT]: {
+        from: 'SCRIPT_REVIEW',
+        to: 'SCRIPT_APPROVED',
+        answer: 'Đã duyệt kịch bản',
+        // Recomputed at every approval, so the last one counts (ADR-0015 §2).
+        apply: (video) => recordEditMetrics(this.#db, video.id),
+      },
+      [GateAction.REJECT_SCRIPT]: {
+        from: 'SCRIPT_REVIEW',
+        to: 'SCRIPT_REJECTED',
+        answer: 'Đã loại kịch bản',
+        apply: (video) => this.#releaseRejectedTopic(video),
+      },
       [GateAction.PUBLISH_NOW]: {
         from: 'VIDEO_REVIEW',
         to: 'APPROVED',
         answer: 'Đã duyệt, đang đăng công khai…',
-        set: { privacy_requested: 'public' },
+        apply: (video) => setColumns(this.#db, video.id, { privacy_requested: 'public' }),
         after: (video) => publishVideo(this.#publishDeps(), video.id),
       },
     };
@@ -100,10 +128,10 @@ class ApproverCore implements Approver {
       this.#log.warn(`ignored update ${update.updateId} from chat ${update.chat.id}, user ${update.from.id}`);
       return;
     }
-    // Edit Sheet replies arrive with ticket 08.
-    if (update.kind !== 'callback_query') return;
+    if (update.kind === 'message') return this.#onMessage(update);
+    if (parseCallbackData(update.data)?.action === GateAction.EDIT_SCRIPT) return this.#onEditPress(update);
 
-    let decided: { video: VideoRecord; action: ButtonAction } | null;
+    let decided: Decision | null;
     try {
       decided = this.#decideFromButton(update.data);
     } catch (error) {
@@ -117,8 +145,8 @@ class ApproverCore implements Approver {
       return;
     }
 
-    const { video, action } = decided;
-    await this.#answer(update.callbackQueryId, action.answer);
+    const { video, action, answer } = decided;
+    await this.#answer(update.callbackQueryId, answer);
     if (video.tg_message_id !== null) {
       await this.#removeButtons(video.tg_message_id);
     }
@@ -126,6 +154,46 @@ class ApproverCore implements Approver {
       const after = action.after;
       this.#enqueue(`after ${action.to} of ${video.id}`, () => after(video));
     }
+  }
+
+  /** Edit at Gate 1: sends the Edit Sheet while the nonce is current; changes no state. */
+  async #onEditPress(update: CallbackUpdate): Promise<void> {
+    const nonce = parseCallbackData(update.data)!.nonce;
+    const video = findVideoByNonce(this.#db, nonce);
+    if (!video || video.state !== 'SCRIPT_REVIEW') {
+      await this.#answer(update.callbackQueryId, EXPIRED_BUTTON);
+      return;
+    }
+    await this.#answer(update.callbackQueryId, 'Đang gửi Edit Sheet…');
+    try {
+      await sendEditSheet(this.#editDeps(), video);
+    } catch (error) {
+      this.#log.error(`could not send the Edit Sheet of ${video.id}`, error);
+      await this.#notify(`Không gửi được Edit Sheet của <code>${escapeHtml(video.id)}</code>; hãy bấm Sửa lại.`);
+    }
+  }
+
+  /** Replies to an Edit Sheet or a Gate 1 message carry a Gate 1 edit (ADR-0010). */
+  async #onMessage(update: MessageUpdate): Promise<void> {
+    try {
+      await handleEditReply(this.#editDeps(), update);
+    } catch (error) {
+      // A database failure: nothing was applied (the edit is one transaction). Say so.
+      this.#log.error(`could not handle message ${update.updateId}`, error);
+      await this.#notify('Có lỗi khi xử lý bản sửa; kịch bản giữ nguyên. Hãy gửi lại.');
+    }
+  }
+
+  #editDeps(): EditDeps {
+    return {
+      db: this.#db,
+      config: this.#config,
+      telegram: this.#ports.telegram,
+      clock: this.#ports.clock,
+      random: this.#ports.random,
+      llm: this.#llm,
+      log: this.#log,
+    };
   }
 
   settled(): Promise<void> {
@@ -177,18 +245,28 @@ class ApproverCore implements Approver {
    * clearing the nonce in the same transaction so the button can never act twice (ADR-0004).
    * Returns null when the button is unknown, stale, or lost the CAS.
    */
-  #decideFromButton(data: string): { video: VideoRecord; action: ButtonAction } | null {
+  #decideFromButton(data: string): Decision | null {
     const parsed = parseCallbackData(data);
     const action = parsed ? this.#actions[parsed.action] : undefined;
     const video = parsed ? findVideoByNonce(this.#db, parsed.nonce) : undefined;
     if (!action || !video || video.state !== action.from) return null;
     const db = this.#db;
-    const won = writeTransaction(db, () => {
-      if (!transitionVideoState(db, this.#ports.clock, { videoId: video.id, from: action.from, to: action.to })) return false;
-      setColumns(db, video.id, { ...action.set, callback_nonce: null });
-      return true;
+    const answer = writeTransaction(db, () => {
+      if (!transitionVideoState(db, this.#ports.clock, { videoId: video.id, from: action.from, to: action.to })) return null;
+      setColumns(db, video.id, { callback_nonce: null });
+      return action.apply?.(video) ?? action.answer;
     });
-    return won ? { video, action } : null;
+    return answer === null ? null : { video, action, answer };
+  }
+
+  /** The shared reject rule (ADR-0015 §3), in the rejection's transaction; returns the answer. */
+  #releaseRejectedTopic(video: VideoRecord): string {
+    const days = this.#config.ops.rejectCooldownDays;
+    const until = new Date(this.#ports.clock.now().getTime() + days * 24 * 60 * 60 * 1000);
+    const topic = releaseTopicAfterRejection(this.#db, video.topic_id, until.toISOString());
+    return topic.status === 'blocked'
+      ? `Đã loại kịch bản; topic ${topic.slug} bị blocked sau 2 lần loại`
+      : `Đã loại kịch bản; topic ${topic.slug} nghỉ ${days} ngày`;
   }
 
   /** Chains background work so jobs run one at a time; a failing job never breaks the chain. */

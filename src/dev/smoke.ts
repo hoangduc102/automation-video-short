@@ -1,4 +1,5 @@
 import { existsSync, statSync } from 'node:fs';
+import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
 import { DryRunYouTubeClient } from '../adapters/dev/dry-run-youtube.ts';
 import { RecordingTelegramClient } from '../adapters/dev/recording-telegram.ts';
 import { openApprover } from '../approver/approver.ts';
@@ -81,7 +82,13 @@ export async function runSmoke(deps: SmokeDeps): Promise<SmokeResult> {
 
   const approver = await openApprover({
     env,
-    ports: { telegram, clock: deps.ports.clock, youtube: () => new DryRunYouTubeClient() },
+    ports: {
+      telegram,
+      clock: deps.ports.clock,
+      random: deps.ports.random,
+      llm: () => new CannedLlmClient(),
+      youtube: () => new DryRunYouTubeClient(),
+    },
     logSink: deps.logSink,
   });
   try {

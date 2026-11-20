@@ -4,6 +4,8 @@ export type ScriptPath = readonly (string | number)[];
 export interface VerificationProblem {
   path: ScriptPath;
   message: string;
+  /** Set when the problem is a figure that maps to no claim: the figure as written. */
+  unbackedNumber?: string;
 }
 
 /** `path: message`, the form fed back to the model and logged. */

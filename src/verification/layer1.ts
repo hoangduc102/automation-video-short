@@ -22,7 +22,7 @@ import { forEachLeaf, type ScriptPath, type VerificationProblem } from './proble
  * Layer 1 Check of a Zod-valid script against its Source Pack (plan §7.4, §7.6, ADR-0010):
  * code only, no LLM. Source quotes, numeric claims, figures without a claim, length limits,
  * the non-duplicated hook and the regex policy screen. Shared by `pipeline` (generation) and
- * `approver` (Gate 1 edits, ticket 08). Empty when the script passes.
+ * `approver` (Gate 1 edits). Empty when the script passes.
  */
 export function verifyLayer1(script: Script, pack: readonly SourcePackEntry[]): VerificationProblem[] {
   return [
@@ -144,7 +144,11 @@ function unbackedNumberProblems(script: Script): VerificationProblem[] {
     const figures = typeof value === 'number' ? [{ value, text: String(value) }] : typeof value === 'string' ? findNumbers(value) : [];
     for (const figure of figures) {
       if (!isBacked(figure.value)) {
-        problems.push({ path, message: `number "${figure.text}" has no matching claim; remove it or back it with a numeric claim that quotes it` });
+        problems.push({
+          path,
+          message: `number "${figure.text}" has no matching claim; remove it or back it with a numeric claim that quotes it`,
+          unbackedNumber: figure.text,
+        });
       }
     }
   };

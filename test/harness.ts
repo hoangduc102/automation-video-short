@@ -109,6 +109,8 @@ export interface Scenario {
    * for the work it started in the background, such as an upload.
    */
   press(button: InlineButton, as?: { userId?: string; chatId?: string }): Promise<void>;
+  /** Sends a text message as the operator, as a reply to `replyToMessageId` when given. */
+  reply(text: string, replyToMessageId?: number, as?: { userId?: string; chatId?: string }): Promise<void>;
   /** Seeds the fixture Topic and scripts the fake LLM to return its canned brief and script. */
   seedFixture(): { topicId: number; snapshotId: number };
   /** Opens the scenario's real SQLite file for assertions on the resulting state. */
@@ -185,6 +187,8 @@ export async function createScenario(): Promise<Scenario> {
         ports: {
           telegram: scenario.telegram,
           clock: scenario.clock,
+          random: scenario.random,
+          llm: () => scenario.llm,
           youtube: () => scenario.youtube,
         },
         logSink: { write: (line) => scenario.logLines.push(line) },
@@ -206,6 +210,18 @@ export async function createScenario(): Promise<Scenario> {
         chat: { id: as.chatId ?? OPERATOR.chatId },
         messageId: 1,
         data: button.callbackData,
+      });
+      await (await scenario.startApprover()).settled();
+    },
+    reply: async (text, replyToMessageId, as = {}) => {
+      await scenario.handleUpdate({
+        updateId: nextUpdateId++,
+        kind: 'message',
+        from: { id: as.userId ?? OPERATOR.userId },
+        chat: { id: as.chatId ?? OPERATOR.chatId },
+        messageId: 5000 + nextUpdateId,
+        text,
+        ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
       });
       await (await scenario.startApprover()).settled();
     },

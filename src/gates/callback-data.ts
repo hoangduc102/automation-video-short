@@ -4,6 +4,8 @@ import type { InlineButton } from '../ports/telegram.ts';
 export const GateAction = {
   /** Gate 1: approve the script. */
   APPROVE_SCRIPT: 's1a',
+  /** Gate 1: send the Edit Sheet; changes no state (ADR-0010 §3). */
+  EDIT_SCRIPT: 's1e',
   /** Gate 1: reject the script. */
   REJECT_SCRIPT: 's1r',
   /** Gate 2: approve and publish publicly. */

@@ -17,13 +17,15 @@ export interface ClaimSource {
  * Gate 1 (Script Review), thin version for the walking skeleton: brief, hook, scenes, claim
  * table with quotes and URLs, Angle Type, Structure Template, the generator and verifier
  * models, and the "verifier không độc lập" warning when they share a Model Family (ADR-0003).
- * The Edit button, similarity warnings and the 4096-character split arrive in ticket 08.
+ * Similarity warnings arrive with ticket 09.
  */
 export function gate1Message(input: {
   videoId: string;
   topicTitle: string;
   brief: Brief;
   script: Script;
+  /** `videos.script_version`; shown once an accepted edit raised it above 1. */
+  scriptVersion: number;
   sources: readonly ClaimSource[];
   generatorModel: string | null;
   verifierModel: string | null;
@@ -34,7 +36,7 @@ export function gate1Message(input: {
   const { brief, script } = input;
   const head = [
     `<b>Cổng 1 · Duyệt kịch bản</b>`,
-    `Video <code>${escapeHtml(input.videoId)}</code> · ${field(input.topicTitle, 200)}`,
+    `Video <code>${escapeHtml(input.videoId)}</code>${input.scriptVersion > 1 ? ` · phiên bản ${input.scriptVersion}` : ''} · ${field(input.topicTitle, 200)}`,
     '',
     `<b>Brief</b>`,
     `Luận điểm: ${field(brief.thesis, BRIEF_FIELD_LIMIT)}`,
@@ -68,6 +70,7 @@ export function gate1Message(input: {
       kind: 'inline_keyboard',
       rows: [
         [button('Duyệt kịch bản', GateAction.APPROVE_SCRIPT, input.nonce)],
+        [button('Sửa', GateAction.EDIT_SCRIPT, input.nonce)],
         [button('Loại', GateAction.REJECT_SCRIPT, input.nonce)],
       ],
     },
@@ -108,7 +111,7 @@ export function gate2Caption(input: {
 /**
  * Joins complete lines (each closes its own tags) and, when the result would exceed `limit`,
  * drops body lines from the end instead of cutting mid-line, so the HTML stays valid and the
- * header and footer always survive. The full split view arrives with the Edit Sheet (ticket 08).
+ * header and footer always survive. The Edit Sheet (edit-sheet.ts) shows every editable field in full.
  */
 function joinWithinLimit(head: readonly string[], body: readonly string[], foot: readonly string[], limit: number): string {
   const all = [...head, ...body, ...foot].join('\n');

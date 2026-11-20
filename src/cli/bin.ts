@@ -16,7 +16,7 @@ import { GrammyTelegramClient } from '../adapters/telegram-grammy.ts';
 import { HttpWikipediaClient } from '../adapters/wikipedia-http.ts';
 import { HttpYouTubeClient } from '../adapters/youtube-http.ts';
 import { runApprover } from '../approver/approver.ts';
-import { readDataDir, type PipelineConfig } from '../config/config.ts';
+import { readDataDir, type CommonConfig, type PipelineConfig } from '../config/config.ts';
 import { EnvReader, type Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase } from '../db/database.ts';
 import { seedFixtureTopic } from '../dev/seed.ts';
@@ -90,13 +90,7 @@ async function main(argv: string[]): Promise<number> {
         env,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
         workPorts: (config) =>
-          workPorts(
-            config,
-            new ProviderRouterLlmClient({
-              groq: new GroqLlmClient({ apiKey: config.llm.groqApiKey }),
-              gemini: new GeminiLlmClient({ apiKey: config.llm.provider2Key }),
-            }),
-          ),
+          workPorts(config, providerLlm(config)),
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
       });
       return outcome.exitCode;
@@ -111,6 +105,9 @@ async function main(argv: string[]): Promise<number> {
         ports: {
           telegram,
           clock: systemClock,
+          random: cryptoRandomSource,
+          // Layer 2 re-verifies Gate 1 edits on Groq and Gemini (ADR-0001 §3, ADR-0003).
+          llm: (config) => providerLlm(config),
           youtube: (config) =>
             new HttpYouTubeClient({
               oauthClientFile: config.youtube.oauthClientFile,
@@ -123,6 +120,14 @@ async function main(argv: string[]): Promise<number> {
       });
     }
   }
+}
+
+/** Groq and Gemini behind one client (ADR-0003). */
+function providerLlm(config: CommonConfig): LlmClient {
+  return new ProviderRouterLlmClient({
+    groq: new GroqLlmClient({ apiKey: config.llm.groqApiKey }),
+    gemini: new GeminiLlmClient({ apiKey: config.llm.provider2Key }),
+  });
 }
 
 function parseTopicsCommand(args: string[]): TopicsCommand | null {
