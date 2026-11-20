@@ -1,3 +1,4 @@
+import type { BucketSlot } from '../domain/duration-bucket.ts';
 import { generateCallbackNonce, generateVideoId } from '../domain/ids.ts';
 import type { Claim, Script } from '../domain/script.ts';
 import { describeError, type Logger } from '../logging/logger.ts';
@@ -64,7 +65,7 @@ export function insertCreatedVideo(
   db: Db,
   clock: Clock,
   random: RandomSource,
-  video: { topicId: number; blockNo: number; targetSeconds: number; structureId: string },
+  video: { topicId: number; bucket: BucketSlot; structureId: string },
 ): string {
   const at = clock.now().toISOString();
   for (let attempt = 1; ; attempt++) {
@@ -73,7 +74,7 @@ export function insertCreatedVideo(
       db.prepare(
         `INSERT INTO videos (id, topic_id, state, state_updated_at, block_no, target_seconds, structure_id, created_at)
          VALUES (?, ?, 'CREATED', ?, ?, ?, ?, ?)`,
-      ).run(id, video.topicId, at, video.blockNo, video.targetSeconds, video.structureId, at);
+      ).run(id, video.topicId, at, video.bucket.blockNo, video.bucket.targetSeconds, video.structureId, at);
     } catch (error) {
       if (isPrimaryKeyCollision(error) && attempt < ID_ATTEMPTS) continue;
       throw error;

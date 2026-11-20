@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cannedBrief } from '../src/dev/fixture.ts';
 import { toGeneratedScript } from '../src/domain/script.ts';
 import type { LlmRequest } from '../src/ports/llm.ts';
-import { fittingScript } from './fake-writer.ts';
+import { fittingScript, marker } from './fakes/fake-writer.ts';
 import { FakeRandomSource } from './fakes/fake-random.ts';
 import type { Scenario } from './harness.ts';
 import { addTopic, historyScenario, insertVideo, newVideos, passGate1 } from './pipeline-history.ts';
@@ -11,8 +11,6 @@ const env = { WARMUP_MODE: 'false', MAX_IN_FLIGHT: '9', WEEKLY_TARGET: '9' };
 
 const promptsOf = (scenario: Scenario, purpose: string) =>
   scenario.llm.calls.filter((call) => call.purpose === purpose).map((call) => call.user);
-
-const marker = (prompt: string, name: string) => new RegExp(`\\[${name}:([^\\]]+)\\]`).exec(prompt)![1]!;
 
 /** A script answer that follows the prompt but uses the component order of fake-writer `variant`. */
 const withComponentsOf = (variant: number) => ({
@@ -92,14 +90,15 @@ describe('anti-repetition context', () => {
     addTopic(db, 'next', 'scarcity');
     insertVideo(db, { topicId: old, state: 'PUBLISHED', publishedAt: '2026-11-05T00:00:00.000Z', title: 'Fourth most recent' });
     insertVideo(db, { topicId: old, state: 'PUBLISHED', publishedAt: '2026-11-10T00:00:00.000Z', title: 'Third most recent' });
-    insertVideo(db, { topicId: old, state: 'VIDEO_REVIEW', approvedAt: '2026-11-15T00:00:00.000Z', title: 'Second most recent' });
     insertVideo(db, {
       topicId: old,
       state: 'APPROVED',
       publishAt: '2026-11-20T00:00:00.000Z',
-      approvedAt: '2026-11-09T00:00:00.000Z',
-      title: 'Most recent',
+      approvedAt: '2026-11-16T00:00:00.000Z',
+      title: 'Second most recent',
     });
+    // No publish time yet: it goes out in a later slot than any scheduled video, so it is the newest.
+    insertVideo(db, { topicId: old, state: 'VIDEO_REVIEW', approvedAt: '2026-11-15T00:00:00.000Z', title: 'Most recent' });
     insertVideo(db, { topicId: old, state: 'SCRIPT_REJECTED', title: 'Rejected at Gate 1' });
 
     await scenario.runOnce();
@@ -108,6 +107,19 @@ describe('anti-repetition context', () => {
       const shown = [...prompt.matchAll(/title: ([^|]+) \|/g)].map((match) => match[1]);
       expect(shown).toEqual(['Most recent', 'Second most recent', 'Third most recent']);
     }
+  });
+
+  it('takes an approved video without a publish time, not an earlier-approved scheduled one, as the previous video', async () => {
+    const { scenario, db } = await historyScenario(env);
+    const scheduled = addTopic(db, 'scheduled', 'scarcity', { status: 'in_use' });
+    const unscheduled = addTopic(db, 'unscheduled', 'pricing', { status: 'in_use' });
+    addTopic(db, 'pricing-ready', 'pricing');
+    insertVideo(db, { topicId: scheduled, state: 'APPROVED', publishAt: '2026-11-21T00:00:00.000Z', approvedAt: '2026-11-17T00:00:00.000Z' });
+    insertVideo(db, { topicId: unscheduled, state: 'VIDEO_REVIEW', approvedAt: '2026-11-16T00:00:00.000Z' });
+
+    await scenario.runOnce();
+
+    expect(newVideos(scenario)).toEqual([]);
   });
 
   it('shows as many videos as ANTI_REPETITION_N', async () => {

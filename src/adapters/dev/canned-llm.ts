@@ -1,5 +1,6 @@
 import { cannedBrief, cannedScript } from '../../dev/fixture.ts';
 import { toGeneratedScript } from '../../domain/script.ts';
+import { readPromptMarker } from '../../llm/prompt-markers.ts';
 import type { LlmClient, LlmModelHealth, LlmModelRef, LlmPurpose, LlmRequest, LlmResult } from '../../ports/llm.ts';
 
 /**
@@ -31,7 +32,7 @@ export class CannedLlmClient implements LlmClient {
 function answerFor(purpose: LlmPurpose, prompt: string): unknown {
   switch (purpose) {
     case 'brief': {
-      const allowed = /\[angle_types:([^\]]+)\]/.exec(prompt)?.[1]?.split(',');
+      const allowed = readPromptMarker(prompt, 'angle_types')?.split(',');
       return { ...cannedBrief(), ...(allowed === undefined ? {} : { angle_type: allowed[0] }) };
     }
     case 'script':
@@ -46,13 +47,13 @@ function answerFor(purpose: LlmPurpose, prompt: string): unknown {
 }
 
 function scriptFor(prompt: string) {
-  const snapshotId = Number(/\[snapshot:(\d+)\]/.exec(prompt)?.[1]);
-  const targetSeconds = Number(/\[target_seconds:(\d+)\]/.exec(prompt)?.[1]);
+  const snapshotId = Number(readPromptMarker(prompt, 'snapshot'));
+  const targetSeconds = Number(readPromptMarker(prompt, 'target_seconds'));
   if (!Number.isInteger(snapshotId) || !Number.isInteger(targetSeconds)) {
     throw new Error('CannedLlmClient needs [snapshot:<id>] and [target_seconds:<n>] in the prompt');
   }
   const script = cannedScript(snapshotId, targetSeconds);
-  script.angle_type = /\[angle_type:([^\]]+)\]/.exec(prompt)?.[1] ?? script.angle_type;
-  script.structure_id = /\[structure_id:([^\]]+)\]/.exec(prompt)?.[1] ?? script.structure_id;
+  script.angle_type = readPromptMarker(prompt, 'angle_type') ?? script.angle_type;
+  script.structure_id = readPromptMarker(prompt, 'structure_id') ?? script.structure_id;
   return toGeneratedScript(script);
 }

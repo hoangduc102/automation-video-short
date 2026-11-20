@@ -31,9 +31,11 @@ interface Row {
 /**
  * The anti-repetition context of ADR-0009 §1, most recent first: every video in
  * `SCRIPT_REVIEW` (it is published after the others), then the `limit` most recent videos
- * past Gate 1 (`AFTER_GATE1_STATES`), ordered by publish time (`publish_at`, else
- * `published_at`), falling back to the latest Gate 1 approval. The first entry is "the
- * previous video". `excludeVideoId` leaves out the video being compared.
+ * past Gate 1 (`AFTER_GATE1_STATES`) in publish order. Videos with a publish time
+ * (`publish_at`, else `published_at`) are ordered by it; videos without one yet will take a
+ * later free slot, so they count as newer than all of those and are ordered by their latest
+ * Gate 1 approval (operator decision, 2026-11-20). The first entry is "the previous video".
+ * `excludeVideoId` leaves out the video being compared.
  */
 export function recentVideos(db: Db, options: { limit: number; excludeVideoId?: string }): RecentVideo[] {
   const exclude = options.excludeVideoId ?? '';
@@ -47,12 +49,13 @@ export function recentVideos(db: Db, options: { limit: number; excludeVideoId?: 
   const afterGate1 = db
     .prepare(
       `SELECT ${columns},
-         COALESCE(v.publish_at, v.published_at,
-           (SELECT MAX(l.at) FROM state_log l
-            WHERE l.video_id = v.id AND l.from_state = 'SCRIPT_REVIEW' AND l.to_state = 'SCRIPT_APPROVED')) AS order_at
+         COALESCE(v.publish_at, v.published_at) AS publish_time,
+         (SELECT MAX(l.at) FROM state_log l
+          WHERE l.video_id = v.id AND l.from_state = 'SCRIPT_REVIEW' AND l.to_state = 'SCRIPT_APPROVED') AS approved_at
        FROM videos v LEFT JOIN topics t ON t.id = v.topic_id
        WHERE v.state IN (${sqlStates(AFTER_GATE1_STATES)}) AND v.id <> ?
-       ORDER BY julianday(order_at) DESC, v.rowid DESC LIMIT ?`,
+       ORDER BY publish_time IS NULL DESC, julianday(COALESCE(publish_time, approved_at)) DESC, v.rowid DESC
+       LIMIT ?`,
     )
     .all(exclude, options.limit) as Row[];
   return [...inReview.map((row) => toRecent(row, true)), ...afterGate1.map((row) => toRecent(row, false))];

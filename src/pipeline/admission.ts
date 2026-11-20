@@ -1,10 +1,11 @@
 import type { PipelineConfig } from '../config/config.ts';
 import type { Db } from '../db/database.ts';
-import { recentVideos } from '../db/recent-videos.ts';
+import { recentVideos, type RecentVideo } from '../db/recent-videos.ts';
 import { bindSourcePack, READY_SOURCES_SQL } from '../db/topics.ts';
 import { insertCreatedVideo } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import { STRUCTURE_TEMPLATES } from '../domain/anti-repetition.ts';
+import type { BucketSlot } from '../domain/duration-bucket.ts';
 import { pickUniform, pickWeighted, randomBelow } from '../domain/random-choice.ts';
 import { weekOf } from '../domain/time-zone.ts';
 import {
@@ -37,11 +38,14 @@ export function admissionRules(config: PipelineConfig): AdmissionRules {
   };
 }
 
-/** Why no video is admitted now; the run report says it in Vietnamese. */
-export type AdmissionBlock = 'scripting' | 'in_flight' | 'weekly' | 'no_topic';
+/** Why no video is admitted now. */
+export type AdmissionRefusal = 'scripting' | 'in_flight' | 'weekly' | 'no_topic';
 
-export const ADMISSION_BLOCK_NOTES: Record<AdmissionBlock, string> = {
-  scripting: 'Không nhận video mới: đã có một video ở giai đoạn kịch bản',
+/**
+ * The run report's line for a refusal. A draft already in the scripting phase is the normal
+ * case between runs and gets none.
+ */
+export const ADMISSION_REFUSAL_NOTES: Readonly<Record<Exclude<AdmissionRefusal, 'scripting'>, string>> = {
   in_flight: 'Không nhận video mới: số video in-flight đã chạm MAX_IN_FLIGHT',
   weekly: 'Không nhận video mới: tuần này đã đủ WEEKLY_TARGET',
   no_topic: 'Không nhận video mới: không còn Ready Topic nào ngoài danh mục của video trước',
@@ -58,23 +62,19 @@ export interface Admitted {
  * Structure Template, the `CREATED` insert and the Source Pack. Returns why nothing was
  * admitted instead when a rule says no.
  */
-export function admitVideo(db: Db, clock: Clock, random: RandomSource, rules: AdmissionRules): Admitted | AdmissionBlock {
-  const now = clock.now();
+export function admitVideo(db: Db, clock: Clock, random: RandomSource, rules: AdmissionRules): Admitted | AdmissionRefusal {
   return writeTransaction(db, () => {
-    const blocked = limitBlock(db, rules, now);
-    if (blocked !== null) return blocked;
-    const previous = recentVideos(db, { limit: 1 })[0];
-    const candidates = topicCandidates(db, rules, now, previous?.category ?? null);
-    if (candidates.length === 0) return 'no_topic';
+    const decision = decide(db, rules, clock.now());
+    if (typeof decision === 'string') return decision;
+    const { previous, candidates } = decision;
 
-    const category = pickWeighted(random, candidates.map(({ category, topicIds, weight }) => ({ item: { category, topicIds }, weight })));
-    const topicId = pickUniform(random, category.topicIds);
+    const topicIds = pickWeighted(random, candidates.map(({ topicIds, weight }) => ({ item: topicIds, weight })));
+    const topicId = pickUniform(random, topicIds);
     const bucket = assignBucket(db, random, rules.durationBuckets);
     const structures = STRUCTURE_TEMPLATES.filter((template) => template.id !== previous?.structureId);
     const videoId = insertCreatedVideo(db, clock, random, {
       topicId,
-      blockNo: bucket.blockNo,
-      targetSeconds: bucket.targetSeconds,
+      bucket,
       structureId: pickUniform(random, structures).id,
     });
     db.prepare(`UPDATE topics SET status = 'in_use' WHERE id = ?`).run(topicId);
@@ -88,12 +88,22 @@ export function admitVideo(db: Db, clock: Clock, random: RandomSource, rules: Ad
  * this before spending LLM requests on the startup health check; `admitVideo` decides again
  * inside its transaction.
  */
-export function admissionBlock(db: Db, clock: Clock, rules: AdmissionRules): AdmissionBlock | null {
-  const now = clock.now();
-  const blocked = limitBlock(db, rules, now);
-  if (blocked !== null) return blocked;
+export function admissionRefusal(db: Db, clock: Clock, rules: AdmissionRules): AdmissionRefusal | null {
+  const decision = decide(db, rules, clock.now());
+  return typeof decision === 'string' ? decision : null;
+}
+
+/** The rules' verdict: a refusal, or the previous video and the Topics a new video may use. */
+function decide(
+  db: Db,
+  rules: AdmissionRules,
+  now: Date,
+): AdmissionRefusal | { previous: RecentVideo | undefined; candidates: CategoryCandidates[] } {
+  const refusal = limitRefusal(db, rules, now);
+  if (refusal !== null) return refusal;
   const previous = recentVideos(db, { limit: 1 })[0];
-  return topicCandidates(db, rules, now, previous?.category ?? null).length === 0 ? 'no_topic' : null;
+  const candidates = topicCandidates(db, rules, now, previous?.category ?? null);
+  return candidates.length === 0 ? 'no_topic' : { previous, candidates };
 }
 
 function count(db: Db, sql: string, ...params: unknown[]): number {
@@ -101,7 +111,7 @@ function count(db: Db, sql: string, ...params: unknown[]): number {
 }
 
 /** The WIP, In-Flight and Weekly Commitment rules of ADR-0009 §1–2. */
-function limitBlock(db: Db, rules: AdmissionRules, now: Date): AdmissionBlock | null {
+function limitRefusal(db: Db, rules: AdmissionRules, now: Date): AdmissionRefusal | null {
   if (count(db, `SELECT COUNT(*) FROM videos WHERE state IN (${sqlStates(SCRIPTING_STATES)})`) > 0) return 'scripting';
 
   const maxInFlight = rules.warmupMode ? 1 : rules.maxInFlight;
@@ -167,7 +177,7 @@ function weightOf(rules: AdmissionRules, category: string | null): number {
  * with one (operator decision, 2026-11-20), else opens the next block. Drawing the free slots
  * one at a time at random yields a uniformly random permutation of each block.
  */
-function assignBucket(db: Db, random: RandomSource, buckets: readonly number[]): { blockNo: number; targetSeconds: number } {
+function assignBucket(db: Db, random: RandomSource, buckets: readonly number[]): BucketSlot {
   const taken = db
     .prepare(`SELECT block_no, target_seconds FROM videos WHERE state NOT IN (${sqlStates(UNPUBLISHED_TERMINAL_STATES)})`)
     .all() as { block_no: number; target_seconds: number }[];

@@ -1,6 +1,12 @@
 import type { Script } from './script.ts';
 import { narrationOf } from './script.ts';
 
+/** A video's slot in a Permuted Block: its block and its Duration Bucket (ADR-0011 §2). */
+export interface BucketSlot {
+  blockNo: number;
+  targetSeconds: number;
+}
+
 /** What a script for one Duration Bucket must fit before TTS (ADR-0011). */
 export interface ScriptBounds {
   targetSeconds: number;

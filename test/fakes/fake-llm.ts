@@ -7,6 +7,7 @@ import type {
   ModelFamily,
 } from '../../src/ports/llm.ts';
 import { strictJsonSchema } from '../../src/llm/strict-json-schema.ts';
+import { readPromptMarker } from '../../src/llm/prompt-markers.ts';
 import { parseStructuredOutput } from '../../src/llm/structured-output.ts';
 
 /** An answer, or a function of the request that returns one (a model that reads its prompt). */
@@ -97,7 +98,7 @@ export class FakeLlmClient implements LlmClient {
 }
 
 function withAssignedStructure(output: unknown, prompt: string): unknown {
-  const assigned = /\[structure_id:([^\]]+)\]/.exec(prompt)?.[1];
+  const assigned = readPromptMarker(prompt, 'structure_id');
   if (assigned === undefined || typeof output !== 'object' || output === null || !('structure_id' in output)) return output;
   return { ...output, structure_id: assigned };
 }

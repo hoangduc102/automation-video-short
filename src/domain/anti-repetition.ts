@@ -19,7 +19,13 @@ export type AngleType = (typeof ANGLE_TYPES)[number];
  * The five Structure Templates of plan §7.1, as stored in `structure_id`. Admission assigns
  * one at random, never the previous video's (operator decision, 2026-11-20).
  */
-export const STRUCTURE_TEMPLATES: readonly { id: string; arc: string }[] = [
+export interface StructureTemplate {
+  id: string;
+  /** The narrative arc, as the scriptwriter is told it. */
+  arc: string;
+}
+
+export const STRUCTURE_TEMPLATES: readonly StructureTemplate[] = [
   { id: 'misconception-mechanism-limit', arc: 'Misconception → Mechanism → Limit' },
   { id: 'case-rule-exception', arc: 'Case → Rule → Exception' },
   { id: 'question-thought-experiment-conclusion', arc: 'Question → Thought experiment → Conclusion' },

@@ -12,7 +12,7 @@ import type { TelegramClient } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import { checkModelHealth } from '../llm/health.ts';
-import { ADMISSION_BLOCK_NOTES, admissionBlock, admissionRules, admitVideo, type AdmissionBlock } from './admission.ts';
+import { ADMISSION_REFUSAL_NOTES, admissionRefusal, admissionRules, admitVideo, type AdmissionRefusal } from './admission.ts';
 import type { CorePorts, PipelineContext, WorkPorts } from './context.ts';
 import { nextVideoToProduce, produceVideo, resendUnsentGate2 } from './production.ts';
 import { RunReport } from './run-report.ts';
@@ -105,8 +105,8 @@ async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
   // The LLM health check costs requests, so it runs only when a video would be admitted,
   // and before admission, so a provider problem never creates a video (ticket 07).
   const rules = admissionRules(ctx.config);
-  const blocked = admissionBlock(ctx.db, ctx.ports.clock, rules);
-  if (blocked !== null) return noteBlocked(ctx, blocked);
+  const refusal = admissionRefusal(ctx.db, ctx.ports.clock, rules);
+  if (refusal !== null) return noteRefusal(ctx, refusal);
   const health = await ctx.report.step('llm health', () => checkModelHealth(ctx.ports.llm, ctx.config.llm));
   for (const alert of health.alerts) {
     ctx.log.warn(alert);
@@ -115,13 +115,12 @@ async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
   if (health.pool === null) return;
   const models = health.pool;
   const admitted = await ctx.report.step('admission', () => admitVideo(ctx.db, ctx.ports.clock, ctx.ports.random, rules));
-  if (typeof admitted === 'string') return noteBlocked(ctx, admitted);
+  if (typeof admitted === 'string') return noteRefusal(ctx, admitted);
   await scriptVideo(ctx, admitted.videoId, models);
 }
 
-/** A scripting draft in progress is the normal case; the other reasons go to the run report. */
-function noteBlocked(ctx: PipelineContext, blocked: AdmissionBlock): void {
-  if (blocked !== 'scripting') ctx.report.note(ADMISSION_BLOCK_NOTES[blocked]);
+function noteRefusal(ctx: PipelineContext, refusal: AdmissionRefusal): void {
+  if (refusal !== 'scripting') ctx.report.note(ADMISSION_REFUSAL_NOTES[refusal]);
 }
 
 /** Best effort: the failure is already logged, and Telegram may be what failed. */

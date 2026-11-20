@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { cannedScript, FIXTURE_SNAPSHOT } from '../src/dev/fixture.ts';
 import { snapshotContentHash } from '../src/db/topics.ts';
 import type { Script } from '../src/domain/script.ts';
-import { writeEveryVideo } from './fake-writer.ts';
+import { writeEveryVideo } from './fakes/fake-writer.ts';
 import { buttonsOf, createScenario, type Scenario } from './harness.ts';
 
 /**

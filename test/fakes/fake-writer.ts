@@ -1,13 +1,15 @@
-import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
-import { scriptBounds } from '../src/domain/duration-bucket.ts';
-import { toGeneratedScript, type Script } from '../src/domain/script.ts';
-import type { LlmRequest } from '../src/ports/llm.ts';
-import type { FakeLlmClient } from './fakes/fake-llm.ts';
+import { cannedBrief, cannedScript } from '../../src/dev/fixture.ts';
+import { scriptBounds } from '../../src/domain/duration-bucket.ts';
+import { toGeneratedScript, type Script } from '../../src/domain/script.ts';
+import { readPromptMarker } from '../../src/llm/prompt-markers.ts';
+import type { LlmRequest } from '../../src/ports/llm.ts';
+import type { FakeLlmClient } from './fake-llm.ts';
 
 const COMPONENTS = ['BigNumberCounter', 'PriceDecoyCards', 'SplitVerdict', 'MythVsFact', 'TimelineSteps', 'FlowDiagramNodes'];
 
-function marker(prompt: string, name: string): string {
-  const value = new RegExp(`\\[${name}:([^\\]]+)\\]`).exec(prompt)?.[1];
+/** A prompt marker the writer needs; a prompt without it is a bug in the prompt. */
+export function marker(prompt: string, name: string): string {
+  const value = readPromptMarker(prompt, name);
   if (value === undefined) throw new Error(`fake writer: the prompt has no [${name}:…] marker`);
   return value;
 }

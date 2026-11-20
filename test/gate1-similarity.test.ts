@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cannedScript } from '../src/dev/fixture.ts';
-import { fittingScript } from './fake-writer.ts';
+import { fittingScript } from './fakes/fake-writer.ts';
 import { addTopic, historyScenario, insertVideo, lastGate1, newVideos } from './pipeline-history.ts';
 
 const env = { WARMUP_MODE: 'false', MAX_IN_FLIGHT: '9', WEEKLY_TARGET: '9' };

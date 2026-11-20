@@ -16,6 +16,7 @@ import {
   componentHash,
   componentSequence,
   STRUCTURE_TEMPLATES,
+  type StructureTemplate,
 } from '../domain/anti-repetition.ts';
 import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
@@ -25,6 +26,7 @@ import { sendGate1Message } from '../gates/gate1.ts';
 import type { PipelineContext } from './context.ts';
 import { generate, type LlmContext } from '../llm/generation.ts';
 import { checkLayer2, layer2ModelsOf } from '../llm/layer2.ts';
+import { promptMarker } from '../llm/prompt-markers.ts';
 import type { ModelPool } from '../llm/models.ts';
 import { verifyLayer1 } from '../verification/layer1.ts';
 import { formatProblem } from '../verification/problem.ts';
@@ -72,7 +74,10 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
       excludeVideoId: videoId,
     });
     // Every video in Gate 1 plus the N most recent past it (ADR-0009 §1).
-    const context = [...recent.filter((v) => v.inReview), ...recent.filter((v) => !v.inReview).slice(0, ctx.config.ops.antiRepetitionN)];
+    const shown = [
+      ...recent.filter((video) => video.inReview),
+      ...recent.filter((video) => !video.inReview).slice(0, ctx.config.ops.antiRepetitionN),
+    ];
     const previous = recent[0];
     const angles = ANGLE_TYPES.filter((angle) => angle !== previous?.angleType);
     const recentHashes = new Set(recent.slice(0, COMPONENT_HASH_WINDOW).map((video) => video.componentHash));
@@ -82,7 +87,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
         purpose: 'brief',
         schema: BriefSchema,
         schemaName: 'originality_brief',
-        prompt: briefPrompt(topic, pack, angles, context),
+        prompt: briefPrompt(topic, pack, angles, shown),
         candidates: models.generators(),
         problems: (output) =>
           (angles as readonly string[]).includes(output.angle_type)
@@ -100,7 +105,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
         purpose: 'script',
         schema: GeneratedScriptSchema,
         schemaName: 'short_script',
-        prompt: scriptPrompt(topic, brief.output, pack, bounds, structure, context),
+        prompt: scriptPrompt(topic, brief.output, pack, bounds, structure, shown),
         candidates: models.generators(),
         problems: async (output) => {
           const layer1 = [
@@ -165,13 +170,13 @@ export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
  * `[angle_type:<a>]` and `[structure_id:<id>]` are part of the contract.
  */
 function formatPack(pack: readonly SourcePackEntry[]): string {
-  return pack.map((entry) => `[snapshot:${entry.id}] ${entry.url}\n${entry.text}`).join('\n\n');
+  return pack.map((entry) => `${promptMarker('snapshot', entry.id)} ${entry.url}\n${entry.text}`).join('\n\n');
 }
 
 /** The anti-repetition context shown to the model, most recent first (story 22). */
-function formatRecent(context: readonly RecentVideo[]): string {
-  if (context.length === 0) return 'Recent videos: none yet.';
-  const lines = context.map((video, i) => {
+function formatRecent(shown: readonly RecentVideo[]): string {
+  if (shown.length === 0) return 'Recent videos: none yet.';
+  const lines = shown.map((video, i) => {
     const parts = [
       `title: ${video.title ?? '(none)'}`,
       `hook: ${video.script?.hook ?? '(none)'}`,
@@ -189,7 +194,7 @@ function briefPrompt(
   topic: { title: string; angle_seed: string | null },
   pack: readonly SourcePackEntry[],
   angles: readonly string[],
-  context: readonly RecentVideo[],
+  shown: readonly RecentVideo[],
 ) {
   return {
     system:
@@ -197,7 +202,7 @@ function briefPrompt(
       'Use only the Source Pack. The thesis is an argument, not a summary, and differs from recent videos.',
     user:
       `Topic: ${topic.title}\nAngle seed: ${topic.angle_seed ?? ''}\n` +
-      `Choose angle_type from [angle_types:${angles.join(',')}]\n${formatRecent(context)}\n\n` +
+      `Choose angle_type from ${promptMarker('angle_types', angles.join(','))}\n${formatRecent(shown)}\n\n` +
       `Source Pack:\n${formatPack(pack)}`,
   };
 }
@@ -207,8 +212,8 @@ function scriptPrompt(
   brief: Brief,
   pack: readonly SourcePackEntry[],
   bounds: ScriptBounds,
-  structure: { id: string; arc: string },
-  context: readonly RecentVideo[],
+  structure: StructureTemplate,
+  shown: readonly RecentVideo[],
 ) {
   return {
     system:
@@ -217,12 +222,12 @@ function scriptPrompt(
       'says so. The hook is spoken first and is never repeated at the start ' +
       "of the first scene. Give each scene's data as leaves: a dot path such as bars.0.label and its value.",
     user:
-      `Topic: ${topic.title}\n[target_seconds:${bounds.targetSeconds}]\n` +
+      `Topic: ${topic.title}\n${promptMarker('target_seconds', bounds.targetSeconds)}\n` +
       `Use ${sceneRange(bounds)} scenes. The hook and all scene narrations together have ${bounds.minWords} to ` +
       `${bounds.maxWords} spoken words.\n` +
-      `Follow the Structure Template [structure_id:${structure.id}] (${structure.arc}) and the brief's ` +
-      `[angle_type:${brief.angle_type}]. Do not reuse the component order of a recent video.\n` +
-      `${formatRecent(context)}\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
+      `Follow the Structure Template ${promptMarker('structure_id', structure.id)} (${structure.arc}) and the brief's ` +
+      `${promptMarker('angle_type', brief.angle_type)}. Do not reuse the component order of a recent video.\n` +
+      `${formatRecent(shown)}\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
   };
 }
 
