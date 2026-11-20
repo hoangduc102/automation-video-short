@@ -617,7 +617,13 @@ AUTO_APPROVE=false
 MAX_IN_FLIGHT=2
 WEEKLY_TARGET=4
 PENDING_TTL_HOURS=48
+# Số ngày topic nghỉ sau khi bị Loại ở Cổng 1 hoặc Cổng 2; Loại lần hai thì blocked (ADR-0009, ADR-0015)
+REJECT_COOLDOWN_DAYS=14
 DURATION_BUCKETS=25,35,50
+# Trọng số chọn topic theo danh mục (mục 6.1); danh mục không ghi có trọng số 1, trọng số 0 thì không bao giờ được chọn
+TOPIC_CATEGORY_WEIGHTS=pricing:1,cognitive-bias:1,scarcity:1,brand-case:1,marketing-tactic:1
+# Số video gần nhất đã qua Cổng 1 đưa vào ngữ cảnh chống lặp (ADR-0009)
+ANTI_REPETITION_N=3
 WPM_BASE=2.6
 PAUSE_MS=250
 METRIC_MATURITY_DAYS=7

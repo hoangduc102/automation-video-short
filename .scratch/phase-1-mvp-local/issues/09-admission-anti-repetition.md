@@ -169,3 +169,19 @@ Not changed (judgement calls):
 
 - The documentation drift and the GLOSSARY proposals in the previous comment wait for the operator's decision.
 - There are no operator steps. Optional: `TOPIC_CATEGORY_WEIGHTS` in `.env`.
+
+### 2026-11-20: documentation aligned (operator approved)
+
+The operator approved closing the documentation drift listed above. The docs are now updated:
+
+- **`docs/adr/0009-…`:**
+  - §1 addendum: the publish-order rule for "the previous video", `ANTI_REPETITION_N`, the Structure Template and Angle Type rotation with the `component_hash` window, and the Gate 1 similarity warning.
+  - §2 addendum: Parked Failures stay in the Weekly Commitment and the In-Flight cap; only `FAILED_LLM` and `ABANDONED` are excluded.
+- **`docs/adr/0011-…` §2 addendum:**
+  - the unpublished Terminal States that return a slot, while Parked Failures keep theirs;
+  - lowest-block-first;
+  - drawing free slots one at a time.
+- **`GLOSSARY.md`:**
+  - new entries Topic Category, Anti-Repetition Context and Component Hash;
+  - Weekly Commitment and Permuted Block reworded to match.
+- **`docs/plan-v3.md` §15:** adds `REJECT_COOLDOWN_DAYS`, `TOPIC_CATEGORY_WEIGHTS` and `ANTI_REPETITION_N`.

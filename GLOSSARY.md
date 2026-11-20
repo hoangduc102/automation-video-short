@@ -14,6 +14,10 @@ _Avoid_: Idea, keyword, niche
 A Topic eligible for selection: every one of its sources has a Source Snapshot, and it is not used, blocked, or in a rejection cooldown.
 _Avoid_: Available topic, open topic
 
+**Topic Category**:
+The editorial group a Topic belongs to (`pricing`, `cognitive-bias`, `scarcity`, `brand-case`, `marketing-tactic`). Topic choice is weighted by category through `TOPIC_CATEGORY_WEIGHTS`, and two consecutive videos never share one.
+_Avoid_: Niche, tag, genre
+
 **Source Snapshot**:
 An immutable, content-hashed capture of one source's text at a specific timestamp, belonging to a Topic: either a Wikipedia article at a given revision or a Source Excerpt.
 _Avoid_: Cached page, scraped article
@@ -37,6 +41,14 @@ _Avoid_: Tone, style, category
 **Structure Template**:
 A reusable narrative arc across scenes (such as Misconception → Mechanism → Limit) identified by `structure_id` and rotated so consecutive videos do not repeat the same arc.
 _Avoid_: Script format, layout
+
+**Anti-Repetition Context**:
+The recent videos a new script is compared with: any video in `SCRIPT_REVIEW`, then the `ANTI_REPETITION_N` (default 3) most recent videos past Gate 1, in publish order. Its first entry is the previous video.
+_Avoid_: History, recent list
+
+**Component Hash**:
+The SHA-256 of a script's sequence of scene components (`component_hash`), computed from `script_json` before rendering. A script whose Component Hash equals that of any of the 5 most recent videos is sent back for regeneration.
+_Avoid_: Layout hash, template hash
 
 **Claim**:
 A discrete quantitative or qualitative assertion in a script that must map to a verbatim substring in the Source Pack and pass semantic verification.
@@ -127,7 +139,7 @@ A video record that has been created but has not yet reached a Terminal State (`
 _Avoid_: Pending job, active task
 
 **Weekly Commitment**:
-The count of non-failed, non-rejected videos whose scheduled (`publish_at`) or actual (`published_at`) publication timestamp falls within a Monday–Sunday week in `PUBLISH_TIMEZONE` (`America/New_York`), governed by `WEEKLY_TARGET`.
+The count of videos not in an unpublished Terminal State (Parked Failures included) whose scheduled (`publish_at`) or actual (`published_at`) publication timestamp falls within a Monday–Sunday week in `PUBLISH_TIMEZONE` (`America/New_York`). Admission requires it plus the In-Flight Videos without a publication timestamp to stay below `WEEKLY_TARGET`.
 _Avoid_: Weekly created count, output rate
 
 **Publish Slot**:
@@ -165,7 +177,7 @@ One of the discrete target length tiers (`25s`, `35s`, or `50s` in `DURATION_BUC
 _Avoid_: Length range, video duration
 
 **Permuted Block**:
-A balanced allocation group of 3 videos assigned a random permutation of `{25, 35, 50}` seconds (`block_no`), where slots from rejected, expired, or failed runs are returned to the current block so published videos remain evenly balanced across Duration Buckets.
+A balanced allocation group of 3 videos assigned a random permutation of `{25, 35, 50}` seconds (`block_no`). A video that reaches an unpublished Terminal State (rejected, expired, abandoned, or `FAILED_LLM`) returns its slot to its block, and the lowest block with a free slot is filled first, so published videos remain evenly balanced across Duration Buckets; a Parked Failure keeps its slot.
 _Avoid_: Random sample, round-robin
 
 **MVP Gate**:
