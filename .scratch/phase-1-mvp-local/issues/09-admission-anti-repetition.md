@@ -4,11 +4,11 @@
 
 **Blocked by:** 04 (Topic bank and Source Snapshots)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user stories 11-18, 21, 22, 25, 26.
 
-- [ ] Admission checks and the `CREATED` insert run in one `BEGIN IMMEDIATE` transaction.
+- [x] Admission checks and the `CREATED` insert run in one `BEGIN IMMEDIATE` transaction.
 - [x] At most one video in `CREATED..SCRIPT_REVIEW`; In-Flight Videos `< MAX_IN_FLIGHT` (1 when `WARMUP_MODE=true`); Weekly Commitment `< WEEKLY_TARGET`, with DST-boundary tests.
 - [x] Each video gets a Duration Bucket from a crypto-random permutation of {25, 35, 50} with `block_no`; slots return to the block only on unpublished Terminal States.
 - [x] Topic choice is weighted by category, excludes used/blocked/cooling-down Topics, and never repeats the previous category.
@@ -145,3 +145,27 @@ Not changed (judgement calls):
 
 - None required.
 - Optional: set `TOPIC_CATEGORY_WEIGHTS` in `.env` if the categories should not weigh the same.
+
+### 2026-11-20: checkbox 1 evidence and close
+
+**Commit:** 89b3faa, test only.
+
+**Checkbox 1 (one `BEGIN IMMEDIATE` transaction):** met. The evidence is the test in `test/admission.test.ts`: "admission: one BEGIN IMMEDIATE transaction" › "re-checks the rules inside its write transaction, so a draft committed meanwhile by another process wins".
+
+- A worker thread stands in for the other process. It takes `BEGIN IMMEDIATE`, inserts a video in `SCRIPT_REVIEW` without committing, and holds the lock for 1.5 s.
+- `runOnce()` passes the check made before the health check, because the row is not committed yet, and runs the health check.
+- `admitVideo` then waits for the write lock, re-checks the rules and refuses.
+- Result: no brief call and no second video.
+- Mutation check: moving `decide()` out of `writeTransaction` makes the test fail (a brief is generated). The code was restored afterwards.
+
+**Commands:**
+
+- `npx tsc --noEmit`: exit 0.
+- `npx vitest run`: 13 files passed and 3 skipped; 263 tests passed, 0 failed, 14 skipped (the opt-in contract suites only).
+
+**Status:** resolved; every checkbox has evidence.
+
+**Remaining:**
+
+- The documentation drift and the GLOSSARY proposals in the previous comment wait for the operator's decision.
+- There are no operator steps. Optional: `TOPIC_CATEGORY_WEIGHTS` in `.env`.
