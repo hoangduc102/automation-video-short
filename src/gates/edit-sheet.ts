@@ -36,26 +36,19 @@ export function editSheetLines(script: Script): SheetLine[] {
 }
 
 /**
- * The text lines of one field: `key: value`, with each further line of a multi-line value
- * (only a description has them) on its own continuation line.
- */
-function renderLine({ key, value }: SheetLine): string {
-  return `${key}: ${value}`;
-}
-
-/**
  * The Edit Sheet as HTML messages, each a header and a `<pre>` block within Telegram's 4096
  * characters. A sheet that does not fit one message is split between whole lines (ADR-0010 §3);
  * a single line too long for any message is shortened with a note, never cut mid-message.
  */
 export function editSheetMessages(input: { videoId: string; version: number; script: Script }): string[] {
-  const lines = editSheetLines(input.script).map(renderLine).map(escapeHtml);
+  // A multi-line value (only a description has one) keeps its further lines as continuation lines.
+  const lines = editSheetLines(input.script).map(({ key, value }) => escapeHtml(`${key}: ${value}`));
   const header = (part: number, parts: number) =>
     `<b>Sửa kịch bản</b> <code>${escapeHtml(input.videoId)}</code> · phiên bản ${input.version}` +
     (parts > 1 ? ` · phần ${part}/${parts}` : '') +
     '\nReply tin này, chỉ gửi các dòng cần đổi (giữ nguyên <code>khóa:</code> ở đầu dòng).\n';
-  // Room for the longest header plus the <pre> tags.
-  const room = MESSAGE_LIMIT - header(9, 9).length - '<pre></pre>'.length;
+  // Room for the longest header (up to 99 parts) plus the <pre> tags.
+  const room = MESSAGE_LIMIT - header(99, 99).length - '<pre></pre>'.length;
   const chunks: string[][] = [[]];
   let size = 0;
   for (const raw of lines) {

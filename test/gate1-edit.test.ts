@@ -261,6 +261,54 @@ describe('Gate 1 edits', () => {
     expect(videoRow(scenario)).toMatchObject({ script_version: 2, script_json: before.script_json });
   });
 
+  it('takes back a multi-line description copied unchanged from the sheet, even with "word:" and URL lines', async () => {
+    const scenario = await createScenario();
+    const description = 'How a deliberately worse option reframes a price comparison.\n\nsource: fixture study\nhttps://example.invalid/more';
+    const { gate1 } = await reachGate1(scenario, (script) => {
+      script.description = description;
+    });
+    const [sheet] = await openEditSheet(scenario, gate1);
+    const copied = preLines(sheet!)
+      .map((line) => (line.startsWith('title: ') ? 'title: The bad option that sells the middle plan' : line))
+      .join('\n');
+
+    await scenario.reply(copied, scenario.telegram.sentMessageIdOf(sheet!));
+
+    const after = videoRow(scenario);
+    expect(after.script_version).toBe(2);
+    const script = JSON.parse(after.script_json as string) as Script;
+    expect(script.description).toBe(description);
+    expect(JSON.parse(scenario.openDb().prepare(`SELECT changed_fields_json FROM script_edits`).pluck().get() as string)).toEqual(['title']);
+  });
+
+  it('joins a tags continuation line as more tags', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+
+    await scenario.reply('tags: pricing, psychology\ndecoy effect, anchors', scenario.telegram.sentMessageIdOf(gate1));
+
+    expect((JSON.parse(videoRow(scenario).script_json as string) as Script).tags).toEqual([
+      'pricing',
+      'psychology',
+      'decoy effect',
+      'anchors',
+    ]);
+  });
+
+  it('keeps the sheet messages that were sent when a later part fails', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario, (script) => {
+      script.description = 'A long description sentence about decoy pricing. '.repeat(70).trim();
+    });
+    scenario.telegram.failSendsMatching(/phần 2\/2/);
+
+    const [first] = await openEditSheet(scenario, gate1);
+    scenario.telegram.failSendsMatching(null);
+    await scenario.reply('title: The bad option that sells the middle plan', scenario.telegram.sentMessageIdOf(first!));
+
+    expect(videoRow(scenario).script_version).toBe(2);
+  });
+
   it('accepts a reply to the current Gate 1 message itself', async () => {
     const scenario = await createScenario();
     const { gate1 } = await reachGate1(scenario);

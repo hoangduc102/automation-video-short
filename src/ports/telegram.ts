@@ -98,3 +98,6 @@ export type TelegramUpdate =
       text: string;
       replyToMessageId?: number;
     };
+
+export type CallbackQueryUpdate = Extract<TelegramUpdate, { kind: 'callback_query' }>;
+export type MessageUpdate = Extract<TelegramUpdate, { kind: 'message' }>;

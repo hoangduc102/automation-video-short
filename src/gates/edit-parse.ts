@@ -23,9 +23,14 @@ export interface EditError {
 
 export type ParsedEdit = { ok: true; edits: EditLine[] } | { ok: false; errors: EditError[] };
 
-/** `key: value` at the start of a line; a key starts with a lowercase letter or `_`. */
-const KEY_LINE = /^\s*([a-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*:(.*)$/;
+/**
+ * `key: value` at the start of a line; a key starts with a lowercase letter or `_`. A URL
+ * (`https://…`) is never a key.
+ */
+const KEY_LINE = /^\s*([a-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*:(?!\/\/)(.*)$/;
 const SCENE_KEY = /^(?:scene|headline|data)(\d+)(?:\.|$)/;
+/** Names that can only be meant as an Edit Sheet key, never as text. */
+const SHEET_NAMES = /^(?:title|hook|closing_question|description|tags|claims?)(?:$|[._\d])/;
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 /** Keys whose value may be emptied. */
 const OPTIONAL_KEYS = new Set(['description', 'tags']);
@@ -40,9 +45,11 @@ interface Entry {
 /**
  * Parses the operator's reply against the current script: only keys of its Edit Sheet, each
  * at most once; a line that does not start with a key continues the value above it (joined
- * by a space, or by a line break in `description`). Unknown keys, prototype paths, raw JSON,
- * scenes that do not exist (the scene count is fixed in v1) and a non-number for a numeric
- * data leaf are refused. Values are kept as typed, apart from trimming.
+ * by a space, by a comma in `tags`, or by a line break in `description`). Inside the
+ * multi-line `description`, a `word:` line is text unless the word can only be an Edit Sheet
+ * key, so a description copied back from the sheet parses as it was. Unknown keys, prototype
+ * paths, raw JSON, scenes that do not exist (the scene count is fixed in v1) and a non-number
+ * for a numeric data leaf are refused. Values are kept as typed, apart from trimming.
  */
 export function parseEditReply(text: string, script: Script): ParsedEdit {
   if (/^\s*[{[]/.test(text)) {
@@ -65,11 +72,15 @@ export function parseEditReply(text: string, script: Script): ParsedEdit {
   text.split(/\r?\n/).forEach((raw, index) => {
     const line = index + 1;
     const match = KEY_LINE.exec(raw);
-    if (match) {
-      const key = match[1]!;
-      const refusal = entries.some((entry) => entry.key === key)
-        ? `${key} is given twice; send each key once`
-        : keyRefusal(key, sheet, script.scenes.length);
+    const key = match?.[1];
+    const refusal =
+      key === undefined
+        ? null
+        : entries.some((entry) => entry.key === key)
+          ? `${key} is given twice; send each key once`
+          : keyRefusal(key, sheet, script.scenes.length);
+    const descriptionText = current?.key === 'description' && key !== undefined && refusal !== null && !looksLikeSheetKey(key);
+    if (match && key !== undefined && !descriptionText) {
       if (refusal !== null) {
         errors.push({ line, key, message: refusal });
         current = null;
@@ -96,7 +107,10 @@ export function parseEditReply(text: string, script: Script): ParsedEdit {
     const value =
       entry.key === 'description'
         ? entry.parts.map((part) => part.trimEnd()).join('\n').trim()
-        : entry.parts.map((part) => part.trim()).filter((part) => part !== '').join(' ');
+        : entry.parts
+            .map((part) => part.trim())
+            .filter((part) => part !== '')
+            .join(entry.key === 'tags' ? ', ' : ' ');
     if (value === '' && !OPTIONAL_KEYS.has(entry.key)) {
       errors.push({ line: entry.line, key: entry.key, message: `the value of ${entry.key} is empty; fields and scenes cannot be removed` });
     } else if (entry.key.startsWith('data') && /^[{[]/.test(value)) {
@@ -122,6 +136,11 @@ function keyRefusal(key: string, sheet: ReadonlyMap<string, string>, sceneCount:
   }
   if (/^claims?(?:\d|\.|_|$)/.test(key)) return 'claims cannot be edited; if a claim is wrong, press Loại (Reject)';
   return `unknown key ${key}; use only the keys on the Edit Sheet (to continue the line above, do not start a line with "word:")`;
+}
+
+/** A key no description text would start with: a sheet field, a scene key or a prototype path. */
+function looksLikeSheetKey(key: string): boolean {
+  return SHEET_NAMES.test(key) || SCENE_KEY.test(key) || key.split('.').some((segment) => FORBIDDEN_SEGMENTS.has(segment));
 }
 
 function sheetMap(script: Script): Map<string, string> {

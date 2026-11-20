@@ -11,7 +11,7 @@ import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { LlmClient } from '../ports/llm.ts';
 import type { RandomSource } from '../ports/random.ts';
-import type { TelegramClient, TelegramUpdate, UpdateBatch } from '../ports/telegram.ts';
+import type { CallbackQueryUpdate, MessageUpdate, TelegramClient, TelegramUpdate, UpdateBatch } from '../ports/telegram.ts';
 import type { YouTubeClient } from '../ports/youtube.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { publishVideo, type PublishDeps } from './publish.ts';
@@ -23,8 +23,6 @@ interface Decision {
   answer: string;
 }
 
-type CallbackUpdate = Extract<TelegramUpdate, { kind: 'callback_query' }>;
-type MessageUpdate = Extract<TelegramUpdate, { kind: 'message' }>;
 
 export const EXPIRED_BUTTON = 'Nút đã hết hạn';
 export const FAILED_BUTTON = 'Có lỗi khi ghi nhận, hãy bấm lại';
@@ -129,7 +127,8 @@ class ApproverCore implements Approver {
       return;
     }
     if (update.kind === 'message') return this.#onMessage(update);
-    if (parseCallbackData(update.data)?.action === GateAction.EDIT_SCRIPT) return this.#onEditPress(update);
+    const pressed = parseCallbackData(update.data);
+    if (pressed?.action === GateAction.EDIT_SCRIPT) return this.#onEditPress(update, pressed.nonce);
 
     let decided: Decision | null;
     try {
@@ -157,9 +156,15 @@ class ApproverCore implements Approver {
   }
 
   /** Edit at Gate 1: sends the Edit Sheet while the nonce is current; changes no state. */
-  async #onEditPress(update: CallbackUpdate): Promise<void> {
-    const nonce = parseCallbackData(update.data)!.nonce;
-    const video = findVideoByNonce(this.#db, nonce);
+  async #onEditPress(update: CallbackQueryUpdate, nonce: string): Promise<void> {
+    let video: VideoRecord | undefined;
+    try {
+      video = findVideoByNonce(this.#db, nonce);
+    } catch (error) {
+      this.#log.error(`could not look up the Edit press in update ${update.updateId}`, error);
+      await this.#answer(update.callbackQueryId, FAILED_BUTTON);
+      return;
+    }
     if (!video || video.state !== 'SCRIPT_REVIEW') {
       await this.#answer(update.callbackQueryId, EXPIRED_BUTTON);
       return;
@@ -262,8 +267,7 @@ class ApproverCore implements Approver {
   /** The shared reject rule (ADR-0015 §3), in the rejection's transaction; returns the answer. */
   #releaseRejectedTopic(video: VideoRecord): string {
     const days = this.#config.ops.rejectCooldownDays;
-    const until = new Date(this.#ports.clock.now().getTime() + days * 24 * 60 * 60 * 1000);
-    const topic = releaseTopicAfterRejection(this.#db, video.topic_id, until.toISOString());
+    const topic = releaseTopicAfterRejection(this.#db, this.#ports.clock, video.topic_id, days);
     return topic.status === 'blocked'
       ? `Đã loại kịch bản; topic ${topic.slug} bị blocked sau 2 lần loại`
       : `Đã loại kịch bản; topic ${topic.slug} nghỉ ${days} ngày`;

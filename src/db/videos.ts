@@ -160,17 +160,20 @@ export function recordVideoError(db: Db, log: Logger, videoId: string, error: un
 
 /** Rejections at either gate after which a Topic is blocked (ADR-0009 §1, ADR-0015 §3). */
 const REJECTIONS_TO_BLOCK = 2;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Topic consequence of SCRIPT_REJECTED and VIDEO_REJECTED (plan §10.1, ADR-0015 §3): back to
- * ready with `cooldown_until` and `reject_count + 1`; blocked on the second rejection at either
- * gate. Call in the transaction of the rejection. Returns the Topic's slug and new status.
+ * ready with `cooldown_until` = now + REJECT_COOLDOWN_DAYS and `reject_count + 1`; blocked on
+ * the second rejection at either gate. Call in the transaction of the rejection. Returns the Topic's slug and new status.
  */
 export function releaseTopicAfterRejection(
   db: Db,
+  clock: Clock,
   topicId: number,
-  cooldownUntil: string,
+  cooldownDays: number,
 ): { slug: string; status: 'ready' | 'blocked' } {
+  const cooldownUntil = new Date(clock.now().getTime() + cooldownDays * DAY_MS).toISOString();
   return db
     .prepare(
       `UPDATE topics SET reject_count = reject_count + 1, cooldown_until = @cooldownUntil,

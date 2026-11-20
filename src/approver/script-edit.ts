@@ -16,7 +16,7 @@ import type { Logger } from '../logging/logger.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { LlmClient } from '../ports/llm.ts';
 import type { RandomSource } from '../ports/random.ts';
-import type { TelegramClient, TelegramUpdate } from '../ports/telegram.ts';
+import type { MessageUpdate, TelegramClient } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
 import { verifyLayer1 } from '../verification/layer1.ts';
 import { normalizeForComparison } from '../verification/normalize.ts';
@@ -33,8 +33,6 @@ export interface EditDeps {
   log: Logger;
 }
 
-type MessageUpdate = Extract<TelegramUpdate, { kind: 'message' }>;
-
 /** Errors listed in one refusal; more are summarized, so the reply stays one message. */
 const MAX_LISTED_ERRORS = 20;
 const ERROR_CHARS = 300;
@@ -48,16 +46,24 @@ const ERROR_CHARS = 300;
 export async function sendEditSheet(deps: EditDeps, video: VideoRecord): Promise<void> {
   const texts = editSheetMessages({ videoId: video.id, version: video.script_version, script: scriptOf(video) });
   const ids: number[] = [];
-  for (const text of texts) {
-    const sent = await deps.telegram.sendMessage({
-      chatId: deps.config.telegram.chatId,
-      text,
-      replyMarkup: { kind: 'force_reply' },
-    });
-    ids.push(sent.messageId);
+  try {
+    for (const text of texts) {
+      const sent = await deps.telegram.sendMessage({
+        chatId: deps.config.telegram.chatId,
+        text,
+        replyMarkup: { kind: 'force_reply' },
+      });
+      ids.push(sent.messageId);
+    }
+  } finally {
+    // The parts that did arrive stay valid reply targets even when a later part failed.
+    if (ids.length > 0) addReplyTargets(deps.db, video, ids);
   }
-  // Only while the sheet still shows the current version of a script under review.
-  deps.db
+}
+
+/** Adds sheet message IDs while the sheet still shows the current version of a script under review. */
+function addReplyTargets(db: Db, video: VideoRecord, ids: readonly number[]): void {
+  db
     .prepare(
       `UPDATE videos SET edit_sheet_message_ids_json = (
          SELECT json_group_array(value) FROM (
