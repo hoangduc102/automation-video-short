@@ -71,4 +71,4 @@
 - ADR-0003 §1 still says "at startup"; the decision above refines it. An ADR note is proposed, not made.
 - Review smells left as judgement calls: the Groq and Gemini adapters duplicate their HTTP and health-check helpers, and `LlmResult.family` is unused because the core maps provider to family itself.
 
-**Operator step:** run `CONTRACT_GEMINI=1 npx vitest run test/contract/gemini.test.ts` once, with `LLM_PROVIDER_2_KEY` set in the shell.
+**Operator step:** done on 2026-11-20. The operator ran `CONTRACT_GEMINI=1 npx vitest run test/contract/gemini.test.ts` with an AI Studio key (`AIza…`) set in the shell: 6 of 6 passed against the real Gemini API in 27.9 s. Covered: brief under strict JSON Schema with token usage, the full script schema accepted, `verify` returning exactly the claim IDs sent plus `policy`, the model listed with a passing schema request, an unknown model reported as `model_unavailable`, and a bad key reported as `auth`. A first attempt with a Vertex AI key (`AQ.…`) got HTTP 401 from the Gemini API, as expected for that key type.
