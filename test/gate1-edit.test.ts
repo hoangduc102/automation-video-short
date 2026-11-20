@@ -229,6 +229,56 @@ describe('Gate 1 edits', () => {
     expectRefused(scenario, before, /dòng 1 · <code>title<\/code>: policy misleading_hook: "Secret trick"/);
   });
 
+  it('keeps a refusal with many long errors within one 4096-character message', async () => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+    const before = videoRow(scenario);
+    const note = 'this passage implies an outcome the source never states. '.repeat(5);
+    scenario.llm.respond('policy', {
+      output: {
+        violations: Array.from({ length: 25 }, (_, i) => ({ category: 'guaranteed_outcome', field: 'narration', excerpt: `passage ${i}`, note })),
+      },
+    });
+
+    await scenario.reply('title: The bad option that sells the middle plan', scenario.telegram.sentMessageIdOf(gate1));
+
+    const refusal = scenario.telegram.messages.at(-1)!;
+    expect(refusal.text.length).toBeLessThanOrEqual(4096);
+    expect(refusal.text).toMatch(/passage 0/);
+    expect(refusal.text).toMatch(/và \d+ lỗi khác/);
+    expectRefused(scenario, before, /Bản sửa không được áp dụng/);
+  });
+
+  it.each([
+    ['a number written differently', 'data1.value: 16.0'],
+    ['tags with other comma spacing', 'tags: pricing,psychology ,decoy effect'],
+  ])('treats %s as no change', async (_label, reply) => {
+    const scenario = await createScenario();
+    const { gate1 } = await reachGate1(scenario);
+
+    await scenario.reply(reply, scenario.telegram.sentMessageIdOf(gate1));
+
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/không đổi gì/);
+    expect(videoRow(scenario).script_version).toBe(1);
+    expect(scenario.openDb().prepare(`SELECT COUNT(*) FROM script_edits`).pluck().get()).toBe(0);
+  });
+
+  it('refuses a line copied back as the sheet shortened it, instead of storing the note', async () => {
+    const scenario = await createScenario();
+    const description = 'A long description sentence about decoy pricing. '.repeat(85).trim();
+    const { gate1 } = await reachGate1(scenario, (script) => {
+      script.description = description;
+    });
+    const sheets = await openEditSheet(scenario, gate1);
+    const shortened = sheets.flatMap(preLines).find((line) => line.startsWith('description: '))!;
+    expect(shortened.length).toBeLessThan(`description: ${description}`.length);
+    const before = videoRow(scenario);
+
+    await scenario.reply(`title: The bad option that sells the middle plan\n${shortened}`, scenario.telegram.sentMessageIdOf(sheets[0]!));
+
+    expectRefused(scenario, before, /dòng 2 · <code>description<\/code>: the Edit Sheet shortened this value/);
+  });
+
   it('refuses the edit and keeps the script when no verifier can check it', async () => {
     const scenario = await createScenario();
     const { gate1 } = await reachGate1(scenario);

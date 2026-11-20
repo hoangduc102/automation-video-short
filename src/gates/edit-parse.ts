@@ -1,5 +1,5 @@
 import { flattenData, type Script } from '../domain/script.ts';
-import { editSheetLines } from './edit-sheet.ts';
+import { editSheetLines, SHORTENED_NOTE } from './edit-sheet.ts';
 
 /**
  * Reading the operator's reply to an Edit Sheet (ADR-0010 §2) and applying it to the script.
@@ -113,6 +113,12 @@ export function parseEditReply(text: string, script: Script): ParsedEdit {
             .join(entry.key === 'tags' ? ', ' : ' ');
     if (value === '' && !OPTIONAL_KEYS.has(entry.key)) {
       errors.push({ line: entry.line, key: entry.key, message: `the value of ${entry.key} is empty; fields and scenes cannot be removed` });
+    } else if (value.includes(SHORTENED_NOTE)) {
+      errors.push({
+        line: entry.line,
+        key: entry.key,
+        message: 'the Edit Sheet shortened this value; send the full new value without the note',
+      });
     } else if (entry.key.startsWith('data') && /^[{[]/.test(value)) {
       errors.push({ line: entry.line, key: entry.key, message: 'raw JSON is not accepted; give one value per data line' });
     } else if (numericLeaves.has(entry.key) && !NUMBER.test(value)) {
@@ -147,14 +153,14 @@ function sheetMap(script: Script): Map<string, string> {
   return new Map(editSheetLines(script).map((line) => [line.key, line.value]));
 }
 
-/** The edits that really change a value, compared with `same` (normalized comparison). */
-export function changedEdits(
-  script: Script,
-  edits: readonly EditLine[],
-  same: (key: string, a: string, b: string) => boolean,
-): EditLine[] {
+/**
+ * The edits that really change the script, compared with `same` (normalized comparison). Each
+ * edit is applied and read back as the sheet shows it, so `16.0` for the number 16, or tags
+ * spaced differently, are no change.
+ */
+export function changedEdits(script: Script, edits: readonly EditLine[], same: (a: string, b: string) => boolean): EditLine[] {
   const sheet = sheetMap(script);
-  return edits.filter((edit) => !same(edit.key, sheet.get(edit.key)!, edit.value));
+  return edits.filter((edit) => !same(sheet.get(edit.key)!, sheetMap(applyEdits(script, [edit])).get(edit.key)!));
 }
 
 /** The current value of each key, as the Edit Sheet shows it. */

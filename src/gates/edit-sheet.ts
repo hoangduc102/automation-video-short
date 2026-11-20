@@ -65,7 +65,9 @@ export function editSheetMessages(input: { videoId: string; version: number; scr
   return chunks.map((chunk, i) => `${header(i + 1, chunks.length)}<pre>${chunk.join('\n')}</pre>`);
 }
 
-const SHORTENED = ' … (quá dài để hiển thị hết; gửi lại cả dòng nếu muốn sửa)';
+/** Ends a line too long to show; the parser refuses a value that still carries it. */
+export const SHORTENED_NOTE = '(quá dài để hiển thị hết; gửi lại cả dòng nếu muốn sửa)';
+const SHORTENED = ` … ${SHORTENED_NOTE}`;
 
 /** Cuts an escaped line to `room` characters without splitting an HTML entity. */
 function shorten(line: string, room: number): string {

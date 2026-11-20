@@ -182,3 +182,13 @@ Not changed (judgement calls): Edit Sheet keys are still listed in several funct
 2. Decide which code-review findings to fix, and whether to amend ADR-0010, ADR-0003, plan §15, plan §6.2 and the GLOSSARY as proposed.
 3. Optionally set `REJECT_COOLDOWN_DAYS` in `.env` (the default is 14). It is not read by the agent.
 
+### 2026-11-20: code-review findings 1–3 fixed
+
+The operator chose to fix findings 1–3. Findings 4–9 stay open.
+
+1. **Refusal length.** A refusal now lists only the errors that fit in 4096 characters, together with the header and footer. The rest is counted as "… và N lỗi khác". Test: "keeps a refusal with many long errors within one 4096-character message".
+2. **Same value written differently.** Change detection now applies each edit and reads it back as the sheet shows it. `16.0` for the number 16, or tags spaced differently, therefore count as no change: no version bump, no `script_edits` row, and First-Pass Approval is kept. Test: "treats %s as no change" (a number written differently; tags with other comma spacing).
+3. **Shortened sheet lines.** A value that still carries the "(quá dài để hiển thị hết; …)" note is refused per line ("the Edit Sheet shortened this value; send the full new value without the note"), so the note is never stored. Test: "refuses a line copied back as the sheet shortened it, instead of storing the note".
+
+Rerun: `npx tsc --noEmit` exit 0; `npx vitest run` 239 passed, 0 failed, 14 skipped (opt-in contract suites).
+

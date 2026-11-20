@@ -36,6 +36,8 @@ export interface EditDeps {
 /** Errors listed in one refusal; more are summarized, so the reply stays one message. */
 const MAX_LISTED_ERRORS = 20;
 const ERROR_CHARS = 300;
+/** Telegram limits message text to 4096 characters. */
+const MESSAGE_LIMIT = 4096;
 
 /**
  * Sends the Edit Sheet of a video in `SCRIPT_REVIEW` with force-reply, and records its
@@ -153,17 +155,9 @@ function videoRepliedTo(db: Db, messageId: number): VideoRecord | undefined {
     .get({ id: messageId }) as VideoRecord | undefined;
 }
 
-/** Normalized comparison (ADR-0010 §2); tags compare as a list. */
-function sameValue(key: string, a: string, b: string): boolean {
-  const norm = (value: string) =>
-    key === 'tags'
-      ? value
-          .split(',')
-          .map((tag) => normalizeForComparison(tag))
-          .filter((tag) => tag !== '')
-          .join(',')
-      : normalizeForComparison(value);
-  return norm(a) === norm(b);
+/** Normalized comparison (ADR-0010 §2). */
+function sameValue(a: string, b: string): boolean {
+  return normalizeForComparison(a) === normalizeForComparison(b);
 }
 
 /**
@@ -253,25 +247,28 @@ function acceptEdit(
   });
 }
 
-/** Lists the errors, per reply line where known; the script stays as it was. */
+/**
+ * Lists the errors, per reply line where known; the script stays as it was. Errors that do not
+ * fit Telegram's 4096 characters (or past MAX_LISTED_ERRORS) are counted, never cut mid-line,
+ * so the refusal always arrives.
+ */
 async function refuse(deps: EditDeps, update: MessageUpdate, version: number, errors: readonly EditError[]): Promise<void> {
-  const listed = errors.slice(0, MAX_LISTED_ERRORS).map((error) => {
+  const head = `❌ <b>Bản sửa không được áp dụng</b>; kịch bản giữ nguyên ở phiên bản ${version}.`;
+  const foot = 'Sửa lại rồi reply vào Edit Sheet, hoặc bấm Loại.';
+  // Room for "• … và NN lỗi khác" and the newlines around it.
+  let room = MESSAGE_LIMIT - head.length - foot.length - 40;
+  const listed: string[] = [];
+  for (const error of errors.slice(0, MAX_LISTED_ERRORS)) {
     const where = [error.line === null ? null : `dòng ${error.line}`, error.key === null ? null : `<code>${escapeHtml(error.key)}</code>`]
       .filter((part) => part !== null)
       .join(' · ');
-    return `• ${where === '' ? '' : `${where}: `}${escapeHtml(error.message.slice(0, ERROR_CHARS))}`;
-  });
-  const more = errors.length > MAX_LISTED_ERRORS ? [`• … và ${errors.length - MAX_LISTED_ERRORS} lỗi khác`] : [];
-  await say(
-    deps,
-    [
-      `❌ <b>Bản sửa không được áp dụng</b>; kịch bản giữ nguyên ở phiên bản ${version}.`,
-      ...listed,
-      ...more,
-      'Sửa lại rồi reply vào Edit Sheet, hoặc bấm Loại.',
-    ].join('\n'),
-    update.messageId,
-  );
+    const line = `• ${where === '' ? '' : `${where}: `}${escapeHtml(error.message.slice(0, ERROR_CHARS))}`;
+    if (line.length + 1 > room) break;
+    listed.push(line);
+    room -= line.length + 1;
+  }
+  const more = errors.length > listed.length ? [`• … và ${errors.length - listed.length} lỗi khác`] : [];
+  await say(deps, [head, ...listed, ...more, foot].join('\n'), update.messageId);
 }
 
 /**
