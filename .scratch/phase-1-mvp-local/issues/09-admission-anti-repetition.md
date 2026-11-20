@@ -9,17 +9,17 @@
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user stories 11-18, 21, 22, 25, 26.
 
 - [ ] Admission checks and the `CREATED` insert run in one `BEGIN IMMEDIATE` transaction.
-- [ ] At most one video in `CREATED..SCRIPT_REVIEW`; In-Flight Videos `< MAX_IN_FLIGHT` (1 when `WARMUP_MODE=true`); Weekly Commitment `< WEEKLY_TARGET`, with DST-boundary tests.
-- [ ] Each video gets a Duration Bucket from a crypto-random permutation of {25, 35, 50} with `block_no`; slots return to the block only on unpublished Terminal States.
-- [ ] Topic choice is weighted by category, excludes used/blocked/cooling-down Topics, and never repeats the previous category.
-- [ ] Angle Type and Structure Template differ from the previous video; scriptwriter receives the N=3 anti-repetition context; `component_hash` equal to any of the last 5 videos is rejected.
-- [ ] Gate 1 shows Angle Type, Structure Template, and similarity warnings.
+- [x] At most one video in `CREATED..SCRIPT_REVIEW`; In-Flight Videos `< MAX_IN_FLIGHT` (1 when `WARMUP_MODE=true`); Weekly Commitment `< WEEKLY_TARGET`, with DST-boundary tests.
+- [x] Each video gets a Duration Bucket from a crypto-random permutation of {25, 35, 50} with `block_no`; slots return to the block only on unpublished Terminal States.
+- [x] Topic choice is weighted by category, excludes used/blocked/cooling-down Topics, and never repeats the previous category.
+- [x] Angle Type and Structure Template differ from the previous video; scriptwriter receives the N=3 anti-repetition context; `component_hash` equal to any of the last 5 videos is rejected.
+- [x] Gate 1 shows Angle Type, Structure Template, and similarity warnings.
 
 ## Comments
 
 ### 2026-11-20: implemented
 
-**Commits:** 5060e68 (feature), plus the review-fix commit after it.
+**Commits:** 5060e68 (feature), 5cf8247 (review fixes).
 
 **What was built**
 
@@ -70,3 +70,78 @@ Not changed (judgement calls):
 - The "unpublished Terminal State" wording follows the spec.
 - Callers slice the `recentVideos()` result themselves.
 - No WIP test crosses a DST boundary, because WIP does not depend on time.
+
+### 2026-11-20: acceptance check (not closed)
+
+**Range:** `ce536de..HEAD`. `ce536de` is the commit before the first "(ticket 09)" commit. The range holds 5060e68 (feature) and 5cf8247 (review fixes).
+
+**Evidence per checkbox**
+
+1. **Admission checks and the `CREATED` insert in one `BEGIN IMMEDIATE` transaction.** Not met: there is no evidence from a test.
+   - In the code, `admitVideo` (`src/pipeline/admission.ts`) runs the checks, the Topic and bucket choice, the insert and the Source Pack bind inside one `writeTransaction`, which calls `.immediate()`.
+   - `test/video-states.test.ts` covers `writeTransaction` against a second writer.
+   - No test shows that admission re-checks inside the transaction while another process holds the write lock.
+   - Proposed test: a worker thread holds `BEGIN IMMEDIATE` and inserts a video in `SCRIPT_REVIEW` during `runOnce()`; after its commit, admission must refuse.
+2. **WIP, In-Flight, Warmup and Weekly Commitment with DST tests.** Met. All tests are in `test/admission.test.ts`:
+   - "admission: WIP and In-Flight limits" › "admits nothing while MAX_IN_FLIGHT videos are in flight, Parked Failures included";
+   - › "admits a video once in-flight work drops below MAX_IN_FLIGHT, Terminal States not counting";
+   - › "narrows the In-Flight limit to 1 in the Warmup Period";
+   - › "keeps at most one video in the scripting phase even below MAX_IN_FLIGHT";
+   - "admission: Weekly Commitment in PUBLISH_TIMEZONE weeks" › "counts a video published late on the Sunday that ends EDT in that New York week" (fall change);
+   - › "starts the week at Monday 00:00 EDT after the spring change, counting scheduled videos by publish_at" (spring change);
+   - › "counts in-flight videos without a publish time and ignores rejected or failed ones".
+   - The DST tests fail when `PUBLISH_TIMEZONE` is replaced by a fixed UTC−5 or UTC−4 (mutation run on 2026-11-20).
+3. **Duration Bucket from a crypto-random permutation, `block_no`, slots returned only on unpublished Terminal States.** Met. All tests are in `test/admission.test.ts`:
+   - "admission: Permuted Block Duration Buckets" › "gives each block of three videos a permutation of 25, 35 and 50 and then opens the next block";
+   - › "draws the order at random";
+   - › "returns the slot of a video that ended unpublished to its block, before any later block, but keeps a Parked Failure slot".
+   - "Crypto" comes from the wiring: `run-once` and `smoke` in `src/cli/bin.ts` pass `cryptoRandomSource` (`node:crypto` `randomBytes`), and `npm run smoke` ran admission with it.
+4. **Weighted Topic choice, exclusions, no repeated category.** Met. All tests are in `test/admission.test.ts`:
+   - "admission: weighted Topic choice" › "never repeats the previous video's category, and waits when only that category is ready";
+   - › "skips used, blocked, in-use and cooling-down Topics";
+   - › "picks categories in proportion to TOPIC_CATEGORY_WEIGHTS, never one weighted 0";
+   - › "refuses a malformed TOPIC_CATEGORY_WEIGHTS at startup".
+5. **Angle Type and Structure Template differ, N=3 context, `component_hash` window of 5.** Met. All tests are in `test/anti-repetition.test.ts`:
+   - "Angle Type and Structure Template rotation" › "draws a Structure Template other than the previous video's and the script follows it";
+   - › "feeds a script that leaves its Structure Template or Angle Type back to the model";
+   - › "feeds a brief that reuses the previous video's Angle Type back to the model";
+   - "anti-repetition context" › "shows the brief and the scriptwriter the 3 most recent videos past Gate 1, in publish order";
+   - › "takes an approved video without a publish time, not an earlier-approved scheduled one, as the previous video";
+   - › "shows as many videos as ANTI_REPETITION_N";
+   - "component_hash" › "feeds back a component sequence used by one of the last 5 videos, but accepts that of the 6th".
+6. **Gate 1 shows Angle Type, Structure Template and similarity warnings.** Met. All tests are in `test/gate1-similarity.test.ts`:
+   - "Gate 1 shows Angle Type, Structure Template and similarity warnings" › "shows the Angle Type and Structure Template, and no warning for unlike videos";
+   - › "warns about a category, Angle Type, Structure Template, component order or wording shared with either of the 2 previous videos".
+
+**Commands run on 2026-11-20**
+
+- `npx tsc --noEmit`: exit 0.
+- `npx vitest run`: 13 files passed and 3 skipped; 262 tests passed, 0 failed, 14 skipped.
+  - The skipped tests are the opt-in contract suites `test/contract/gemini.test.ts` (6), `groq.test.ts` (5) and `wikipedia.test.ts` (3).
+- `npm run smoke` (Windows, real Remotion and FFmpeg, dry-run YouTube): `smoke: ok`, run after each commit.
+
+**AGENTS.md:**
+
+- No `.env`, `data/` or secret is in `ce536de..HEAD`. `.env.example` gained only `TOPIC_CATEGORY_WEIGHTS` and `ANTI_REPETITION_N`.
+- Nothing was uploaded to YouTube: the tests use `FakeYouTubeClient`, and the smoke run uses `DryRunYouTubeClient`.
+
+**Documentation drift.** The docs were not changed.
+
+- ADR-0009 §1 orders the context by publish time, "falling back to Gate 1 approval timestamp". The code puts unscheduled videos past Gate 1 after every scheduled or published one (operator decision, 2026-11-20).
+- ADR-0009 §2 and the GLOSSARY "Weekly Commitment" ("non-failed") exclude `FAILED_*`. The code counts Parked Failures: in the committed count when they have a publish time, and as in-flight without a publish time otherwise (operator decision).
+- ADR-0011 §2 and the GLOSSARY "Permuted Block" ("failed runs") return the slot on `FAILED_*`. The code keeps Parked Failure slots, as story 18 and ADR-0014 say.
+- ADR-0011 §2 draws one permutation per block. The code draws the free slots one at a time, which gives the same distribution, and fills the lowest block with a free slot first (operator decision).
+- Plan §15 does not list `TOPIC_CATEGORY_WEIGHTS`, `ANTI_REPETITION_N` or `REJECT_COOLDOWN_DAYS` (the last from ticket 08). They are only in `.env.example`.
+
+**GLOSSARY proposals** (not added):
+
+- **Topic Category**: one of `pricing`, `cognitive-bias`, `scarcity`, `brand-case`, `marketing-tactic`; weighted by `TOPIC_CATEGORY_WEIGHTS`.
+- **Anti-Repetition Context**: the videos in Gate 1 plus the `ANTI_REPETITION_N` most recent videos past Gate 1, in publish order; its first entry is the previous video.
+- **Component Hash**: SHA-256 of a script's scene component sequence; it must differ from the last 5 videos.
+
+**Remaining:** checkbox 1 needs the proposed test, then the ticket can close. The status stays `ready-for-agent`.
+
+**Operator steps:**
+
+- None required.
+- Optional: set `TOPIC_CATEGORY_WEIGHTS` in `.env` if the categories should not weigh the same.
