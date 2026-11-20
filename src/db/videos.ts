@@ -14,6 +14,8 @@ export interface VideoRecord {
   topic_id: number;
   state: VideoState;
   target_seconds: number;
+  /** The Structure Template admission assigned (ADR-0009 §1). */
+  structure_id: string | null;
   brief_json: string | null;
   script_json: string | null;
   /** The first verified script sent to Gate 1, frozen for edit metrics (ADR-0010 §4). */
@@ -62,16 +64,16 @@ export function insertCreatedVideo(
   db: Db,
   clock: Clock,
   random: RandomSource,
-  video: { topicId: number; blockNo: number; targetSeconds: number },
+  video: { topicId: number; blockNo: number; targetSeconds: number; structureId: string },
 ): string {
   const at = clock.now().toISOString();
   for (let attempt = 1; ; attempt++) {
     const id = generateVideoId(random);
     try {
       db.prepare(
-        `INSERT INTO videos (id, topic_id, state, state_updated_at, block_no, target_seconds, created_at)
-         VALUES (?, ?, 'CREATED', ?, ?, ?, ?)`,
-      ).run(id, video.topicId, at, video.blockNo, video.targetSeconds, at);
+        `INSERT INTO videos (id, topic_id, state, state_updated_at, block_no, target_seconds, structure_id, created_at)
+         VALUES (?, ?, 'CREATED', ?, ?, ?, ?, ?)`,
+      ).run(id, video.topicId, at, video.blockNo, video.targetSeconds, video.structureId, at);
     } catch (error) {
       if (isPrimaryKeyCollision(error) && attempt < ID_ATTEMPTS) continue;
       throw error;

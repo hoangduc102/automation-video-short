@@ -150,6 +150,8 @@ function smokeEnv(deps: SmokeDeps): Env {
     YT_TEST_EXPECTED_CHANNEL_ID: 'UCsmokeTestPlaceholder',
     DATA_DIR: deps.dataDir,
     RUN_LOCK_PORT: String(deps.runLockPort),
+    // The canned script is a 25-second one; a Permuted Block would draw 35 or 50 two times in three.
+    DURATION_BUCKETS: '25',
   };
   for (const key of SMOKE_PASSTHROUGH_KEYS) env[key] = deps.hostEnv[key];
   return env;

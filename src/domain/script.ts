@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ANGLE_TYPES } from './anti-repetition.ts';
 
 /**
  * v1 shapes of the Originality Brief and the stored script (plan §7.1, §7.3; `schema_version`
@@ -10,7 +11,7 @@ export const BriefSchema = z.object({
   mechanism: z.string().min(1),
   boundary_condition: z.string().min(1),
   counterexample: z.string().min(1),
-  angle_type: z.string().min(1),
+  angle_type: z.enum(ANGLE_TYPES),
 });
 export type Brief = z.infer<typeof BriefSchema>;
 

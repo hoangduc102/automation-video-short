@@ -94,7 +94,7 @@ describe('script generation with Groq', () => {
   });
 
   it("feeds a script outside the Duration Bucket's word bounds back to the model and keeps the corrected one", async () => {
-    const { scenario, snapshotId } = await fixtureScenario({ DURATION_BUCKETS: '35,25,50' });
+    const { scenario, snapshotId } = await fixtureScenario({ DURATION_BUCKETS: '35' });
     scenario.llm.respond(
       'script',
       { output: toGeneratedScript(scriptWith(snapshotId, 35, 4, 62)) },

@@ -9,7 +9,10 @@ import type {
 import { strictJsonSchema } from '../../src/llm/strict-json-schema.ts';
 import { parseStructuredOutput } from '../../src/llm/structured-output.ts';
 
-type Scripted = { output: unknown; tokensIn?: number; tokensOut?: number } | { error: Error };
+/** An answer, or a function of the request that returns one (a model that reads its prompt). */
+type Scripted =
+  | { output: unknown | ((request: LlmRequest<unknown>) => unknown); tokensIn?: number; tokensOut?: number }
+  | { error: Error };
 
 const FAMILY: Record<LlmModelRef['provider'], ModelFamily> = { groq: 'gpt-oss', gemini: 'gemini' };
 
@@ -37,14 +40,27 @@ const PASSING_LAYER2: Partial<Record<LlmRequest<unknown>['purpose'], (request: L
 export class FakeLlmClient implements LlmClient {
   readonly calls: LlmRequest<unknown>[] = [];
   readonly #queues = new Map<string, Scripted[]>();
+  readonly #standing = new Map<string, (request: LlmRequest<unknown>) => unknown>();
   /** Models reported as not listed / failing by healthCheck. */
   readonly unhealthyModels = new Set<string>();
   /** The model lists each healthCheck call was asked about. */
   readonly healthChecks: LlmModelRef[][] = [];
+  /**
+   * When true (the default), a `script` answer takes the Structure Template the prompt assigns
+   * (`[structure_id:<id>]`), as a well-behaved model would, so tests about other rules need not
+   * know which template admission drew. Tests of the rotation rule turn it off.
+   */
+  followsAssignedStructure = true;
 
-  /** Drops every scripted answer. */
+  /** Drops every scripted answer, standing ones included. */
   reset(): void {
     this.#queues.clear();
+    this.#standing.clear();
+  }
+
+  /** Answers every `purpose` call with `answer(request)` once its queue is empty. */
+  answerAlways(purpose: LlmRequest<unknown>['purpose'], answer: (request: LlmRequest<unknown>) => unknown): void {
+    this.#standing.set(purpose, answer);
   }
 
   respond(purpose: LlmRequest<unknown>['purpose'], ...answers: Scripted[]): void {
@@ -55,13 +71,15 @@ export class FakeLlmClient implements LlmClient {
     this.calls.push(request as LlmRequest<unknown>);
     // As the real adapters do: a schema strict mode cannot express is a bug, not a model error.
     strictJsonSchema(request.schema);
-    const fallback = PASSING_LAYER2[request.purpose];
+    const fallback = this.#standing.get(request.purpose) ?? PASSING_LAYER2[request.purpose];
     const next = this.#queues.get(request.purpose)?.shift() ?? (fallback && { output: fallback(request as LlmRequest<unknown>) });
     if (next === undefined) throw new Error(`FakeLlmClient: no scripted answer for ${request.purpose}`);
     if ('error' in next) throw next.error;
+    let output = typeof next.output === 'function' ? next.output(request as LlmRequest<unknown>) : next.output;
+    if (request.purpose === 'script' && this.followsAssignedStructure) output = withAssignedStructure(output, request.user);
     const tokens = { tokensIn: next.tokensIn ?? 100, tokensOut: next.tokensOut ?? 200, latencyMs: 50 };
     return {
-      output: parseStructuredOutput(request.schema, next.output, tokens),
+      output: parseStructuredOutput(request.schema, output, tokens),
       provider: request.model.provider,
       model: request.model.model,
       family: FAMILY[request.model.provider],
@@ -76,4 +94,10 @@ export class FakeLlmClient implements LlmClient {
       return healthy ? { model, listed: true, schemaOk: true } : { model, listed: false, schemaOk: false, error: `${model.model} is not listed` };
     });
   }
+}
+
+function withAssignedStructure(output: unknown, prompt: string): unknown {
+  const assigned = /\[structure_id:([^\]]+)\]/.exec(prompt)?.[1];
+  if (assigned === undefined || typeof output !== 'object' || output === null || !('structure_id' in output)) return output;
+  return { ...output, structure_id: assigned };
 }

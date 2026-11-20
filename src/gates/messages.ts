@@ -13,11 +13,22 @@ export interface ClaimSource {
   url: string;
 }
 
+/** What a script has in common with one of the previous videos (plan §7.6). */
+export interface SimilarityWarning {
+  videoId: string;
+  category?: string;
+  angleType?: string;
+  structureId?: string;
+  sameComponents?: boolean;
+  /** Content-word overlap, 0–1. */
+  wordOverlap?: number;
+}
+
 /**
- * Gate 1 (Script Review), thin version for the walking skeleton: brief, hook, scenes, claim
- * table with quotes and URLs, Angle Type, Structure Template, the generator and verifier
- * models, and the "verifier không độc lập" warning when they share a Model Family (ADR-0003).
- * Similarity warnings arrive with ticket 09.
+ * Gate 1 (Script Review): brief, hook, scenes, claim table with quotes and URLs, Angle Type,
+ * Structure Template, similarity warnings against the previous videos, the generator and
+ * verifier models, and the "verifier không độc lập" warning when they share a Model Family
+ * (ADR-0003).
  */
 export function gate1Message(input: {
   videoId: string;
@@ -27,6 +38,7 @@ export function gate1Message(input: {
   /** `videos.script_version`; shown once an accepted edit raised it above 1. */
   scriptVersion: number;
   sources: readonly ClaimSource[];
+  similarity: readonly SimilarityWarning[];
   generatorModel: string | null;
   verifierModel: string | null;
   /** False when the verifier shares the generator's Model Family. */
@@ -61,6 +73,7 @@ export function gate1Message(input: {
   const foot = [
     '',
     `Góc nhìn: ${field(script.angle_type, 60)} · Khuôn: ${field(script.structure_id, 60)}`,
+    ...input.similarity.map(similarityLine),
     `Generator: ${field(input.generatorModel ?? 'không rõ', 80)} · Verifier: ${field(input.verifierModel || 'không có', 160)} · ${script.target_seconds}s`,
     ...(input.verifierModel && !input.verifierIndependent ? ['⚠️ verifier không độc lập: cùng họ model với generator'] : []),
   ];
@@ -75,6 +88,17 @@ export function gate1Message(input: {
       ],
     },
   };
+}
+
+function similarityLine(warning: SimilarityWarning): string {
+  const shared = [
+    ...(warning.category === undefined ? [] : [`cùng danh mục ${field(warning.category, 40)}`]),
+    ...(warning.angleType === undefined ? [] : [`cùng góc nhìn ${field(warning.angleType, 60)}`]),
+    ...(warning.structureId === undefined ? [] : [`cùng khuôn ${field(warning.structureId, 60)}`]),
+    ...(warning.sameComponents ? ['cùng chuỗi component'] : []),
+    ...(warning.wordOverlap === undefined ? [] : [`lời đọc trùng ${Math.round(warning.wordOverlap * 100)}% từ`]),
+  ];
+  return `⚠️ Giống video <code>${escapeHtml(warning.videoId)}</code>: ${shared.join(' · ')}`;
 }
 
 /**

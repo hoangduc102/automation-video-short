@@ -5,7 +5,8 @@ import type { LlmClient, LlmModelHealth, LlmModelRef, LlmPurpose, LlmRequest, Ll
 /**
  * Walking-skeleton stand-in for the LLM (ticket 02): returns the fixture's canned brief and
  * script, citing the first `[snapshot:<id>]` and the `[target_seconds:<n>]` given in the
- * prompt, and passes Layer 2 (every claim supported, no policy finding). It never calls a
+ * prompt, with the first allowed `[angle_types:…]` and the assigned `[structure_id:<id>]`,
+ * and passes Layer 2 (every claim supported, no policy finding). It never calls a
  * provider; `run-once` uses Groq and Gemini.
  */
 export class CannedLlmClient implements LlmClient {
@@ -29,8 +30,10 @@ export class CannedLlmClient implements LlmClient {
 
 function answerFor(purpose: LlmPurpose, prompt: string): unknown {
   switch (purpose) {
-    case 'brief':
-      return cannedBrief();
+    case 'brief': {
+      const allowed = /\[angle_types:([^\]]+)\]/.exec(prompt)?.[1]?.split(',');
+      return { ...cannedBrief(), ...(allowed === undefined ? {} : { angle_type: allowed[0] }) };
+    }
     case 'script':
       return scriptFor(prompt);
     case 'verify': {
@@ -48,5 +51,8 @@ function scriptFor(prompt: string) {
   if (!Number.isInteger(snapshotId) || !Number.isInteger(targetSeconds)) {
     throw new Error('CannedLlmClient needs [snapshot:<id>] and [target_seconds:<n>] in the prompt');
   }
-  return toGeneratedScript(cannedScript(snapshotId, targetSeconds));
+  const script = cannedScript(snapshotId, targetSeconds);
+  script.angle_type = /\[angle_type:([^\]]+)\]/.exec(prompt)?.[1] ?? script.angle_type;
+  script.structure_id = /\[structure_id:([^\]]+)\]/.exec(prompt)?.[1] ?? script.structure_id;
+  return toGeneratedScript(script);
 }

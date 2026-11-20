@@ -1,9 +1,11 @@
 import type { Db } from '../db/database.ts';
+import { recentVideos } from '../db/recent-videos.ts';
 import { getVideo, scriptOf } from '../db/videos.ts';
-import type { Brief } from '../domain/script.ts';
+import { componentHash, SIMILARITY_WINDOW, WORD_OVERLAP_WARNING, wordOverlap } from '../domain/anti-repetition.ts';
+import type { Brief, Script } from '../domain/script.ts';
 import { layer2ModelsOf } from '../llm/layer2.ts';
 import type { TelegramClient } from '../ports/telegram.ts';
-import { gate1Message, type ClaimSource } from './messages.ts';
+import { gate1Message, type ClaimSource, type SimilarityWarning } from './messages.ts';
 
 /**
  * Sends the Gate 1 message of a video in `SCRIPT_REVIEW` with the buttons of `nonce` and stores
@@ -18,12 +20,17 @@ export async function sendGate1Message(
 ): Promise<void> {
   const { db } = deps;
   const video = getVideo(db, videoId);
-  const topicTitle = db.prepare(`SELECT title FROM topics WHERE id = ?`).pluck().get(video.topic_id) as string;
+  const topic = db.prepare(`SELECT title, category FROM topics WHERE id = ?`).get(video.topic_id) as {
+    title: string;
+    category: string | null;
+  };
+  const script = scriptOf(video);
   const message = gate1Message({
     videoId,
-    topicTitle,
+    topicTitle: topic.title,
     brief: JSON.parse(video.brief_json!) as Brief,
-    script: scriptOf(video),
+    script,
+    similarity: similarityWarnings(db, videoId, topic.category, script),
     scriptVersion: video.script_version,
     sources: claimSources(db, videoId),
     generatorModel: video.llm_model,
@@ -43,4 +50,27 @@ function claimSources(db: Db, videoId: string): ClaimSource[] {
        JOIN source_snapshots s ON s.id = c.snapshot_id WHERE c.video_id = ? ORDER BY c.id`,
     )
     .all(videoId) as ClaimSource[];
+}
+
+/**
+ * How the script resembles each of the 2 previous videos (plan §7.6; operator decision,
+ * 2026-11-20): a shared category, Angle Type, Structure Template or component order, or a
+ * content-word overlap of at least 35%. Only videos with something in common are listed.
+ */
+function similarityWarnings(db: Db, videoId: string, category: string | null, script: Script): SimilarityWarning[] {
+  const hash = componentHash(script);
+  const warnings: SimilarityWarning[] = [];
+  for (const other of recentVideos(db, { limit: SIMILARITY_WINDOW, excludeVideoId: videoId }).slice(0, SIMILARITY_WINDOW)) {
+    const overlap = other.script === null ? 0 : wordOverlap(script, other.script);
+    const warning: SimilarityWarning = {
+      videoId: other.id,
+      ...(category !== null && other.category === category ? { category } : {}),
+      ...(other.angleType === script.angle_type ? { angleType: script.angle_type } : {}),
+      ...(other.structureId === script.structure_id ? { structureId: script.structure_id } : {}),
+      ...(other.componentHash === hash ? { sameComponents: true } : {}),
+      ...(overlap >= WORD_OVERLAP_WARNING ? { wordOverlap: overlap } : {}),
+    };
+    if (Object.keys(warning).length > 1) warnings.push(warning);
+  }
+  return warnings;
 }

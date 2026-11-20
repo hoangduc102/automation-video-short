@@ -49,6 +49,13 @@ export interface CommonConfig {
     pendingTtlHours: number;
     /** Days a rejected Topic waits before it can be picked again (ADR-0009 §1, ADR-0015 §3). */
     rejectCooldownDays: number;
+    /**
+     * TOPIC_CATEGORY_WEIGHTS: integer weight per Topic category for weighted Topic choice; a
+     * category not listed weighs 1, and weight 0 never picks it (operator decision, 2026-11-20).
+     */
+    categoryWeights: Readonly<Record<string, number>>;
+    /** ANTI_REPETITION_N: approved or published videos the scriptwriter is shown (ADR-0009 §1, N=3). */
+    antiRepetitionN: number;
     durationBuckets: number[];
     wpmBase: number;
     pauseMs: number;
@@ -179,6 +186,8 @@ function readCommon(reader: EnvReader): CommonConfig {
       weeklyTarget: reader.int('WEEKLY_TARGET', 4, { min: 1 }),
       pendingTtlHours: reader.int('PENDING_TTL_HOURS', 48, { min: 1 }),
       rejectCooldownDays: reader.int('REJECT_COOLDOWN_DAYS', 14, { min: 0 }),
+      categoryWeights: readCategoryWeights(reader),
+      antiRepetitionN: reader.int('ANTI_REPETITION_N', 3, { min: 1, max: 20 }),
       durationBuckets: readDurationBuckets(reader),
       wpmBase: reader.number('WPM_BASE', 2.6, { min: 0.5, max: 10 }),
       pauseMs: reader.int('PAUSE_MS', 250, { min: 0 }),
@@ -210,6 +219,22 @@ function readDurationBuckets(reader: EnvReader): number[] {
     reader.addIssue('DURATION_BUCKETS must not repeat a bucket');
   }
   return buckets;
+}
+
+/** `pricing:3,scarcity:1`: Topic categories as in `topics/*.yaml`, each with a weight 0–100. */
+function readCategoryWeights(reader: EnvReader): Record<string, number> {
+  const value = reader.raw('TOPIC_CATEGORY_WEIGHTS');
+  const weights: Record<string, number> = {};
+  if (value === undefined) return weights;
+  for (const part of value.split(',')) {
+    const match = /^\s*([^:,]*[^:,\s])\s*:\s*(\d{1,3})\s*$/.exec(part);
+    if (match === null || Number(match[2]) > 100 || Object.hasOwn(weights, match[1]!)) {
+      reader.addIssue('TOPIC_CATEGORY_WEIGHTS must be a comma-separated list of category:weight, each category once, weights 0–100');
+      return {};
+    }
+    weights[match[1]!] = Number(match[2]);
+  }
+  return weights;
 }
 
 /** Both channel IDs must be set and differ, so a token can never be checked against the wrong one (ADR-0013). */

@@ -9,6 +9,14 @@ import {
 } from '../db/videos.ts';
 import { loadSourcePack } from '../db/source-pack.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
+import { recentVideos, type RecentVideo } from '../db/recent-videos.ts';
+import {
+  ANGLE_TYPES,
+  COMPONENT_HASH_WINDOW,
+  componentHash,
+  componentSequence,
+  STRUCTURE_TEMPLATES,
+} from '../domain/anti-repetition.ts';
 import { boundsProblems, sceneRange, scriptBounds, type ScriptBounds } from '../domain/duration-bucket.ts';
 import { BriefSchema, GeneratedScriptSchema, type Brief, type Script } from '../domain/script.ts';
 import type { SourcePackEntry } from '../domain/source-pack.ts';
@@ -32,6 +40,11 @@ import { resendUnsentReviews } from './resend.ts';
  * the Layer 1 Check against its Source Pack and then Layer 2 (`verify` and `policy` on a
  * cross-family verifier); anything that does not is fed back to the scriptwriter within the
  * one fed-back retry budget of `generate` (plan §7.2), so a drafted script is already verified.
+ *
+ * Anti-repetition (ADR-0009 §1, plan §7.1, §9): both prompts show the recent videos; the brief's
+ * Angle Type must differ from the previous video's, the script must follow the brief's Angle
+ * Type and the Structure Template admission assigned, and its `component_hash` must differ
+ * from those of the last 5 videos. A breach is fed back like any other problem.
  */
 export async function scriptVideo(ctx: PipelineContext, videoId: string, models: ModelPool): Promise<void> {
   const { db, ports, report } = ctx;
@@ -52,18 +65,33 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
     };
     const pack = loadSourcePack(db, videoId);
     const bounds = scriptBounds(video.target_seconds, ctx.config.ops);
+    const structure = STRUCTURE_TEMPLATES.find((template) => template.id === video.structure_id);
+    if (structure === undefined) throw new Error(`Video ${videoId} has no known Structure Template (${video.structure_id})`);
+    const recent = recentVideos(db, {
+      limit: Math.max(ctx.config.ops.antiRepetitionN, COMPONENT_HASH_WINDOW),
+      excludeVideoId: videoId,
+    });
+    // Every video in Gate 1 plus the N most recent past it (ADR-0009 §1).
+    const context = [...recent.filter((v) => v.inReview), ...recent.filter((v) => !v.inReview).slice(0, ctx.config.ops.antiRepetitionN)];
+    const previous = recent[0];
+    const angles = ANGLE_TYPES.filter((angle) => angle !== previous?.angleType);
+    const recentHashes = new Set(recent.slice(0, COMPONENT_HASH_WINDOW).map((video) => video.componentHash));
 
     const brief = await report.step('brief', () =>
       generate(llmCtx, videoId, {
         purpose: 'brief',
         schema: BriefSchema,
         schemaName: 'originality_brief',
-        prompt: briefPrompt(topic, pack),
+        prompt: briefPrompt(topic, pack, angles, context),
         candidates: models.generators(),
+        problems: (output) =>
+          (angles as readonly string[]).includes(output.angle_type)
+            ? []
+            : [`angle_type ${output.angle_type} was used by the previous video; choose one of ${angles.join(', ')}`],
       }),
     );
     writeTransaction(db, () => {
-      setColumns(db, videoId, { brief_json: JSON.stringify(brief.output) });
+      setColumns(db, videoId, { brief_json: JSON.stringify(brief.output), angle_type: brief.output.angle_type });
       move('BRIEF_READY');
     });
 
@@ -72,10 +100,13 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
         purpose: 'script',
         schema: GeneratedScriptSchema,
         schemaName: 'short_script',
-        prompt: scriptPrompt(topic, brief.output, pack, bounds),
+        prompt: scriptPrompt(topic, brief.output, pack, bounds, structure, context),
         candidates: models.generators(),
         problems: async (output) => {
-          const layer1 = scriptProblems(output, pack, bounds);
+          const layer1 = [
+            ...repetitionProblems(output, brief.output, structure.id, recentHashes),
+            ...scriptProblems(output, pack, bounds),
+          ];
           if (layer1.length > 0) return layer1;
           return (await checkLayer2(llmCtx, videoId, output, pack)).map(formatProblem);
         },
@@ -83,7 +114,7 @@ export async function scriptVideo(ctx: PipelineContext, videoId: string, models:
     );
     writeTransaction(db, () => {
       const json = JSON.stringify(script.output);
-      setColumns(db, videoId, { script_json: json, llm_model: script.model });
+      setColumns(db, videoId, { script_json: json, llm_model: script.model, component_hash: componentHash(script.output) });
       replaceClaims(db, videoId, script.output.claims);
       move('SCRIPT_DRAFTED');
     });
@@ -129,21 +160,56 @@ export function resendUnsentGate1(ctx: PipelineContext): Promise<void> {
   });
 }
 
-/** Prompt markers `[snapshot:<id>]` and `[target_seconds:<n>]` are part of the contract. */
+/**
+ * Prompt markers `[snapshot:<id>]`, `[target_seconds:<n>]`, `[angle_types:<a>,<b>]`,
+ * `[angle_type:<a>]` and `[structure_id:<id>]` are part of the contract.
+ */
 function formatPack(pack: readonly SourcePackEntry[]): string {
   return pack.map((entry) => `[snapshot:${entry.id}] ${entry.url}\n${entry.text}`).join('\n\n');
 }
 
-function briefPrompt(topic: { title: string; angle_seed: string | null }, pack: readonly SourcePackEntry[]) {
+/** The anti-repetition context shown to the model, most recent first (story 22). */
+function formatRecent(context: readonly RecentVideo[]): string {
+  if (context.length === 0) return 'Recent videos: none yet.';
+  const lines = context.map((video, i) => {
+    const parts = [
+      `title: ${video.title ?? '(none)'}`,
+      `hook: ${video.script?.hook ?? '(none)'}`,
+      `thesis: ${video.brief?.thesis ?? '(none)'}`,
+      `angle_type: ${video.angleType ?? '(none)'}`,
+      `structure_id: ${video.structureId ?? '(none)'}`,
+      `components: ${video.script === null ? '(none)' : componentSequence(video.script).join(' > ')}`,
+    ];
+    return `${i + 1}. ${parts.join(' | ')}`;
+  });
+  return `Recent videos, most recent first; do not repeat their thesis, hook or wording:\n${lines.join('\n')}`;
+}
+
+function briefPrompt(
+  topic: { title: string; angle_seed: string | null },
+  pack: readonly SourcePackEntry[],
+  angles: readonly string[],
+  context: readonly RecentVideo[],
+) {
   return {
     system:
       'Write an Originality Brief as JSON: thesis, mechanism, boundary_condition, counterexample, angle_type. ' +
-      'Use only the Source Pack.',
-    user: `Topic: ${topic.title}\nAngle seed: ${topic.angle_seed ?? ''}\n\nSource Pack:\n${formatPack(pack)}`,
+      'Use only the Source Pack. The thesis is an argument, not a summary, and differs from recent videos.',
+    user:
+      `Topic: ${topic.title}\nAngle seed: ${topic.angle_seed ?? ''}\n` +
+      `Choose angle_type from [angle_types:${angles.join(',')}]\n${formatRecent(context)}\n\n` +
+      `Source Pack:\n${formatPack(pack)}`,
   };
 }
 
-function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly SourcePackEntry[], bounds: ScriptBounds) {
+function scriptPrompt(
+  topic: { title: string },
+  brief: Brief,
+  pack: readonly SourcePackEntry[],
+  bounds: ScriptBounds,
+  structure: { id: string; arc: string },
+  context: readonly RecentVideo[],
+) {
   return {
     system:
       'Write a YouTube Shorts script as JSON (schema_version 1). Every claim cites a snapshot_id from ' +
@@ -153,8 +219,34 @@ function scriptPrompt(topic: { title: string }, brief: Brief, pack: readonly Sou
     user:
       `Topic: ${topic.title}\n[target_seconds:${bounds.targetSeconds}]\n` +
       `Use ${sceneRange(bounds)} scenes. The hook and all scene narrations together have ${bounds.minWords} to ` +
-      `${bounds.maxWords} spoken words.\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
+      `${bounds.maxWords} spoken words.\n` +
+      `Follow the Structure Template [structure_id:${structure.id}] (${structure.arc}) and the brief's ` +
+      `[angle_type:${brief.angle_type}]. Do not reuse the component order of a recent video.\n` +
+      `${formatRecent(context)}\nBrief: ${JSON.stringify(brief)}\n\nSource Pack:\n${formatPack(pack)}`,
   };
+}
+
+/** Anti-repetition breaches the scriptwriter is told to fix (stories 21, 26). */
+function repetitionProblems(
+  script: Script,
+  brief: Brief,
+  structureId: string,
+  recentHashes: ReadonlySet<string | null>,
+): string[] {
+  const problems: string[] = [];
+  if (script.angle_type !== brief.angle_type) {
+    problems.push(`angle_type is ${script.angle_type} but the brief chose ${brief.angle_type}`);
+  }
+  if (script.structure_id !== structureId) {
+    problems.push(`structure_id is ${script.structure_id} but this video must follow ${structureId}`);
+  }
+  if (recentHashes.has(componentHash(script))) {
+    problems.push(
+      `the scene components (${componentSequence(script).join(' > ')}) repeat one of the last ` +
+        `${COMPONENT_HASH_WINDOW} videos; change the components or their order`,
+    );
+  }
+  return problems;
 }
 
 /**

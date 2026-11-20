@@ -53,6 +53,8 @@ export function validEnv(dataDir: string, runLockPort: number): Record<string, s
     FFMPEG_PATH: '',
     FFPROBE_PATH: '',
     RUN_LOCK_PORT: String(runLockPort),
+    // One bucket keeps the canned 25-second script valid; Permuted Block tests set all three.
+    DURATION_BUCKETS: '25',
   };
 }
 

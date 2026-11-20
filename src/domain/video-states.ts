@@ -42,3 +42,43 @@ export type VideoState = keyof typeof TRANSITIONS;
 export function canTransition(from: VideoState, to: VideoState): boolean {
   return (TRANSITIONS[from] as readonly VideoState[]).includes(to);
 }
+
+const ALL_STATES = Object.keys(TRANSITIONS) as VideoState[];
+
+/** States with no exits (GLOSSARY: Terminal State); only these release the In-Flight slot. */
+export const TERMINAL_STATES: readonly VideoState[] = ALL_STATES.filter((state) => TRANSITIONS[state].length === 0);
+
+/**
+ * Terminal States reached without publication: they return the Duration Bucket slot to its
+ * Permuted Block (ADR-0011 §2) and do not count toward the Weekly Commitment (ADR-0009 §2).
+ */
+export const UNPUBLISHED_TERMINAL_STATES: readonly VideoState[] = TERMINAL_STATES.filter((state) => state !== 'PUBLISHED');
+
+/** The scripting phase: at most one video may be in it (ADR-0009 §1). */
+export const SCRIPTING_STATES: readonly VideoState[] = ['CREATED', 'BRIEF_READY', 'SCRIPT_DRAFTED', 'SCRIPT_VERIFIED', 'SCRIPT_REVIEW'];
+
+/**
+ * Past Gate 1 and not ended unpublished: `SCRIPT_APPROVED` onward on the forward path, the
+ * Parked Failures, and `PUBLISHED`. With the video in `SCRIPT_REVIEW` these form the
+ * anti-repetition context (ADR-0009 §1).
+ */
+export const AFTER_GATE1_STATES: readonly VideoState[] = [
+  'SCRIPT_APPROVED',
+  'TTS_RUNNING',
+  'TTS_DONE',
+  'RENDERING',
+  'RENDERED',
+  'VIDEO_REVIEW',
+  'APPROVED',
+  'UPLOADING',
+  'PUBLISHED',
+  'FAILED_TTS',
+  'FAILED_RENDER',
+  'FAILED_AUTH',
+  'FAILED_UPLOAD',
+];
+
+/** A state list as an SQL `IN (...)` body; states are constants, never input. */
+export function sqlStates(states: readonly VideoState[]): string {
+  return states.map((state) => `'${state}'`).join(', ');
+}
