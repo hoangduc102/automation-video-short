@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { AzureTtsProvider } from '../adapters/azure-tts.ts';
 import { CannedLlmClient } from '../adapters/dev/canned-llm.ts';
 import { SilentTtsProvider } from '../adapters/dev/silent-tts.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../adapters/ffmpeg.ts';
@@ -23,6 +24,7 @@ import { seedFixtureTopic } from '../dev/seed.ts';
 import { runSmoke } from '../dev/smoke.ts';
 import type { LogSink } from '../logging/logger.ts';
 import type { LlmClient } from '../ports/llm.ts';
+import type { TtsProvider } from '../ports/tts.ts';
 import { runOnce, type WorkPorts } from '../pipeline/run-once.ts';
 import { ExitCode } from '../process/exit-codes.ts';
 import { runTopics, type TopicsCommand } from '../topics/run-topics.ts';
@@ -90,7 +92,7 @@ async function main(argv: string[]): Promise<number> {
         env,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
         workPorts: (config) =>
-          workPorts(config, providerLlm(config)),
+          workPorts(config, providerLlm(config), azureTts(config)),
         logSink: fileAndStderrSink(join(dataDir, 'logs', 'pipeline.log')),
       });
       return outcome.exitCode;
@@ -136,14 +138,20 @@ function parseTopicsCommand(args: string[]): TopicsCommand | null {
   return null;
 }
 
+/** The locked Channel Voice on Azure (ADR-0017). */
+function azureTts(config: PipelineConfig): TtsProvider {
+  return new AzureTtsProvider({ key: config.tts.azureKey, region: config.tts.azureRegion, voice: config.tts.voice });
+}
+
 /**
- * The working ports with the given LLM: Groq and Gemini for `run-once` (ADR-0003), the canned fixture
- * answers for the smoke run, which has no secrets. TTS is still silent (ticket 10).
+ * The working ports with the given LLM and voice: Groq, Gemini and Azure for `run-once`
+ * (ADR-0003, ADR-0017); canned fixture answers and a silent voice for the smoke run, which
+ * has no secrets.
  */
-function workPorts(config: PipelineConfig, llm: LlmClient): WorkPorts {
+function workPorts(config: PipelineConfig, llm: LlmClient, tts: TtsProvider): WorkPorts {
   return {
     llm,
-    tts: new SilentTtsProvider(),
+    tts,
     renderer: new RemotionRenderer({
       browserExecutable: config.binaries.browserPath,
       chromiumFlags: config.binaries.chromiumFlags,
@@ -169,7 +177,7 @@ async function smoke(): Promise<number> {
       runLockPort: await freeLoopbackPort(),
       hostEnv: process.env,
       ports: { clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
-      workPorts: (config) => workPorts(config, new CannedLlmClient()),
+      workPorts: (config) => workPorts(config, new CannedLlmClient(), new SilentTtsProvider()),
       logSink: { write: (line) => process.stderr.write(`${line}\n`) },
     });
     process.stdout.write(`smoke: ok ${JSON.stringify({ platform: `${process.platform}-${process.arch}`, node: process.version, ...result })}\n`);

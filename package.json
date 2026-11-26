@@ -21,6 +21,7 @@
     "@remotion/renderer": "4.0.544",
     "better-sqlite3": "^13.2.0",
     "grammy": "1.46.0",
+    "microsoft-cognitiveservices-speech-sdk": "1.53.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "remotion": "4.0.544",

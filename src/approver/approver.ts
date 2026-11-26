@@ -2,10 +2,19 @@ import { loadApproverConfig, type ApproverConfig } from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
 import { databaseFile, openDatabase, type Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { findVideoByNonce, recordVideoError, releaseTopicAfterRejection, setColumns, type VideoRecord } from '../db/videos.ts';
+import {
+  findVideoByNonce,
+  getVideo,
+  recordVideoError,
+  releaseTopicAfterRejection,
+  rotateNonce,
+  setColumns,
+  type VideoRecord,
+} from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { VideoState } from '../domain/video-states.ts';
 import { GateAction, parseCallbackData } from '../gates/callback-data.ts';
+import { sendGate1Message } from '../gates/gate1.ts';
 import { createLogger, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
 import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import type { Clock } from '../ports/clock.ts';
@@ -118,6 +127,14 @@ class ApproverCore implements Approver {
         apply: (video) => setColumns(this.#db, video.id, { privacy_requested: 'public' }),
         after: (video) => publishVideo(this.#publishDeps(), video.id),
       },
+      [GateAction.RETURN_TO_SCRIPT_REVIEW]: {
+        from: 'TTS_DONE',
+        to: 'SCRIPT_REVIEW',
+        answer: 'Đã đưa kịch bản về Cổng 1; đang gửi Edit Sheet…',
+        // A fresh nonce for the Gate 1 buttons; the bucket and Topic stay (ADR-0001 §1, ADR-0011 §1).
+        apply: (video) => void rotateNonce(this.#db, this.#ports.random, video.id),
+        after: (video) => this.#resendGate1(video.id),
+      },
     };
   }
 
@@ -199,6 +216,30 @@ class ApproverCore implements Approver {
       llm: this.#llm,
       log: this.#log,
     };
+  }
+
+  /**
+   * Gate 1 again for a video just returned to SCRIPT_REVIEW, with the Edit Sheet, so the
+   * operator can change the script right away. When the Gate 1 message is refused, the next
+   * pipeline run resends it (its message ID stays NULL, ADR-0001 §2).
+   */
+  async #resendGate1(videoId: string): Promise<void> {
+    const video = getVideo(this.#db, videoId);
+    if (video.state !== 'SCRIPT_REVIEW' || video.callback_nonce === null) return;
+    const id = `<code>${escapeHtml(videoId)}</code>`;
+    try {
+      await sendGate1Message({ db: this.#db, telegram: this.#ports.telegram, chatId: this.#config.telegram.chatId }, videoId, video.callback_nonce);
+    } catch (error) {
+      this.#log.error(`could not resend Gate 1 of ${videoId}`, error);
+      await this.#notify(`Video ${id} đã về Cổng 1 nhưng chưa gửi được tin duyệt; lượt pipeline sau sẽ gửi lại.`);
+      return;
+    }
+    try {
+      await sendEditSheet(this.#editDeps(), getVideo(this.#db, videoId));
+    } catch (error) {
+      this.#log.error(`could not send the Edit Sheet of ${videoId}`, error);
+      await this.#notify(`Không gửi được Edit Sheet của ${id}; hãy bấm Sửa trên tin Cổng 1.`);
+    }
   }
 
   settled(): Promise<void> {

@@ -29,10 +29,12 @@ export interface SpeechRate {
  * counts are an editorial choice and stay fixed; word bounds scale with the measured rate
  * (operator decision 2026-11-19: calibrate on the ADR table, buckets 25/35/50 only).
  */
-const BASELINE: Readonly<Record<number, { scenes: readonly [number, number]; words: readonly [number, number] }>> = {
-  25: { scenes: [4, 4], words: [55, 68] },
-  35: { scenes: [4, 5], words: [80, 96] },
-  50: { scenes: [5, 6], words: [115, 135] },
+const BASELINE: Readonly<
+  Record<number, { scenes: readonly [number, number]; words: readonly [number, number]; windowSeconds: readonly [number, number] }>
+> = {
+  25: { scenes: [4, 4], words: [55, 68], windowSeconds: [22, 28] },
+  35: { scenes: [4, 5], words: [80, 96], windowSeconds: [31, 39] },
+  50: { scenes: [5, 6], words: [115, 135], windowSeconds: [45, 55] },
 };
 const REFERENCE: SpeechRate = { wpmBase: 2.6, pauseMs: 250 };
 
@@ -60,6 +62,24 @@ export function scriptBounds(targetSeconds: number, rate: SpeechRate): ScriptBou
     minWords: Math.round(baseline.words[0] * factor),
     maxWords: Math.round(baseline.words[1] * factor),
   };
+}
+
+/** Accepted narration length after Elastic Duration Fitting, in ms (ADR-0011 §1). */
+export interface DurationWindow {
+  minMs: number;
+  maxMs: number;
+}
+
+/**
+ * The bucket's accepted duration window of ADR-0011. It is fixed per bucket: it bounds the
+ * real spoken length, which the measured WPM_BASE and PAUSE_MS only predict.
+ */
+export function durationWindow(targetSeconds: number): DurationWindow {
+  const baseline = BASELINE[targetSeconds];
+  if (baseline === undefined) {
+    throw new Error(`Duration Bucket ${targetSeconds}s is not supported; use ${SUPPORTED_BUCKETS.join(', ')}`);
+  }
+  return { minMs: baseline.windowSeconds[0] * 1000, maxMs: baseline.windowSeconds[1] * 1000 };
 }
 
 /**

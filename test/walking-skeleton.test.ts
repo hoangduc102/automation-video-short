@@ -268,7 +268,10 @@ describe('walking skeleton: approved script to Gate 2', () => {
       'RENDERED → VIDEO_REVIEW',
     ]);
     // Narration is the hook followed by each scene, never the hook twice.
-    expect(scenario.tts.requests[0]!.ssml).toMatch(/^Nobody buys the third plan.*sixteen of a hundred/);
+    expect(scenario.tts.requests[0]!.segments.slice(0, 2)).toEqual([
+      'Nobody buys the third plan, and that is the point.',
+      'In the fixture study, sixteen of a hundred shoppers picked the small plan.',
+    ]);
     const pending = join(scenario.dataDir, 'pending', id);
     expect(scenario.renderer.requests[0]).toMatchObject({ videoId: id });
     expect(scenario.encoder.encodes[0]).toMatchObject({ outputPath: join(pending, 'final.mp4'), maxrateKbps: 4500 });

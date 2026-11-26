@@ -133,6 +133,38 @@ export function gate2Caption(input: {
 }
 
 /**
+ * The alert for a narration still outside its Duration Bucket's window after Elastic Duration
+ * Fitting (ADR-0001 §1, ADR-0011 §1): the actual duration, the window, the settings fitting
+ * reached, and one button back to Gate 1. The video is never moved to another bucket.
+ */
+export function durationAlertMessage(input: {
+  videoId: string;
+  targetSeconds: number;
+  durationMs: number;
+  window: { minMs: number; maxMs: number };
+  pauseMs: number;
+  ratePct: number;
+  nonce: string;
+}): { text: string; replyMarkup: ReplyMarkup } {
+  const seconds = (ms: number) => (ms / 1000).toFixed(1);
+  const whole = (ms: number) => String(Math.round(ms / 1000));
+  const tooLong = input.durationMs > input.window.maxMs;
+  const rate = `${input.ratePct >= 0 ? '+' : ''}${input.ratePct}%`;
+  return {
+    text: [
+      `⏱ <b>Video <code>${escapeHtml(input.videoId)}</code> lệch cửa sổ thời lượng</b>`,
+      `Lời đọc dài ${seconds(input.durationMs)} s; nhóm ${input.targetSeconds} s chỉ nhận ${whole(input.window.minMs)}–${whole(input.window.maxMs)} s.`,
+      `Sau co giãn: nghỉ ${input.pauseMs} ms giữa các cảnh, tốc độ ${rate}.`,
+      `Video chưa render và vẫn thuộc nhóm ${input.targetSeconds} s. Đưa kịch bản về Cổng 1, sửa cho ${tooLong ? 'ngắn' : 'dài'} hơn rồi duyệt lại.`,
+    ].join('\n'),
+    replyMarkup: {
+      kind: 'inline_keyboard',
+      rows: [[button('Về Cổng 1 để sửa', GateAction.RETURN_TO_SCRIPT_REVIEW, input.nonce)]],
+    },
+  };
+}
+
+/**
  * Joins complete lines (each closes its own tags) and, when the result would exceed `limit`,
  * drops body lines from the end instead of cutting mid-line, so the HTML stays valid and the
  * header and footer always survive. The Edit Sheet (edit-sheet.ts) shows every editable field in full.

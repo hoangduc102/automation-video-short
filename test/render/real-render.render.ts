@@ -31,7 +31,7 @@ describe('real Remotion render and FFmpeg encode of the fixture text scene', () 
     expect(browser, 'run `npm run browser:ensure` first').not.toBeNull();
     const script = cannedScript(1, 25);
     const audioPath = join(dir, 'narration.wav');
-    const tts = await new SilentTtsProvider().synthesize({ ssml: narrationOf(script).join(' '), ratePct: 8, outputPath: audioPath });
+    const tts = await new SilentTtsProvider().synthesize({ segments: narrationOf(script), pauseMs: 250, ratePct: 8, outputPath: audioPath });
 
     const rendered = await new RemotionRenderer({ browserExecutable: browser!, chromiumFlags: [], clock: systemClock }).render({
       videoId: '0123456789ab',

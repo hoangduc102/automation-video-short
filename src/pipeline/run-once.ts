@@ -14,6 +14,7 @@ import { ExitCode, exitOnConfigError } from '../process/exit-codes.ts';
 import { checkModelHealth } from '../llm/health.ts';
 import { ADMISSION_REFUSAL_NOTES, admissionRefusal, admissionRules, admitVideo, type AdmissionRefusal } from './admission.ts';
 import type { CorePorts, PipelineContext, WorkPorts } from './context.ts';
+import { resendUnsentDurationAlerts } from './narration.ts';
 import { nextVideoToProduce, produceVideo, resendUnsentGate2 } from './production.ts';
 import { RunReport } from './run-report.ts';
 import { acquireRunLock } from './run-lock.ts';
@@ -100,6 +101,7 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
 async function doOneUnitOfWork(ctx: PipelineContext): Promise<void> {
   await resendUnsentGate1(ctx);
   await resendUnsentGate2(ctx);
+  await resendUnsentDurationAlerts(ctx);
   const approved = nextVideoToProduce(ctx);
   if (approved !== undefined) return produceVideo(ctx, approved);
   // The LLM health check costs requests, so it runs only when a video would be admitted,

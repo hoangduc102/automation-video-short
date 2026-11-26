@@ -10,6 +10,8 @@ export const GateAction = {
   REJECT_SCRIPT: 's1r',
   /** Gate 2: approve and publish publicly. */
   PUBLISH_NOW: 'v2p',
+  /** Duration alert: return a narration outside its bucket's window to Gate 1 (ADR-0001 §1). */
+  RETURN_TO_SCRIPT_REVIEW: 'd1r',
 } as const;
 
 export type GateAction = (typeof GateAction)[keyof typeof GateAction];

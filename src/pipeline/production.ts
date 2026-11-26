@@ -1,29 +1,25 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
-import { writeTransaction } from '../db/write-transaction.ts';
-import { narrationOf } from '../domain/script.ts';
-import type { VideoState } from '../domain/video-states.ts';
+import { enterReview, getVideo, scriptOf, setColumns } from '../db/videos.ts';
 import { gate2Caption } from '../gates/messages.ts';
-import type { WordBoundary } from '../ports/tts.ts';
 import { pendingPaths } from '../storage/paths.ts';
-import { escapeHtml } from '../telegram/html.ts';
 import type { PipelineContext } from './context.ts';
+import { HELD_FOR_DURATION, runNarrationStage, type NarrationTimings } from './narration.ts';
 import { resendUnsentReviews } from './resend.ts';
+import { enterStage, parkStage, type Stage } from './stage.ts';
 
 /** Generous bound for a 1080x1920 render of up to 55 s at concurrency 1 (plan §9). */
 const RENDER_TIMEOUT_MS = 20 * 60 * 1000;
 
-export interface Timings {
-  durationMs: number;
-  wordBoundaries: WordBoundary[];
-}
-
-/** The next approved video to produce: TTS first if needed, then render (spec run order). */
+/**
+ * The next approved video to produce: TTS first if needed, then render (spec run order). A
+ * video held at TTS_DONE for its duration waits for the operator, never for the renderer.
+ */
 export function nextVideoToProduce(ctx: PipelineContext): string | undefined {
   return ctx.db
     .prepare(
-      `SELECT id FROM videos WHERE state IN ('SCRIPT_APPROVED', 'TTS_DONE') ORDER BY state_updated_at, id LIMIT 1`,
+      `SELECT id FROM videos WHERE state = 'SCRIPT_APPROVED' OR (state = 'TTS_DONE' AND NOT ${HELD_FOR_DURATION})
+       ORDER BY state_updated_at, id LIMIT 1`,
     )
     .pluck()
     .get() as string | undefined;
@@ -34,8 +30,9 @@ export function nextVideoToProduce(ctx: PipelineContext): string | undefined {
  * before the Gate 2 message is sent. A failed stage parks the video (`FAILED_TTS` or
  * `FAILED_RENDER`, ADR-0014).
  *
- * Walking-skeleton version: one attempt per stage, no Elastic Duration Fitting (ticket 10),
- * no music, SFX, loudness, size ceiling or proxy (ticket 11), no RAM/disk check.
+ * A narration still outside its bucket's window after Elastic Duration Fitting stops at
+ * TTS_DONE (ADR-0001 §1). Not yet: music, SFX, loudness, size ceiling or proxy (ticket 11),
+ * the RAM/disk check, render retries.
  */
 export async function produceVideo(ctx: PipelineContext, videoId: string): Promise<void> {
   const { db, ports, report, config } = ctx;
@@ -44,25 +41,12 @@ export async function produceVideo(ctx: PipelineContext, videoId: string): Promi
   report.video(videoId, getVideo(db, videoId).state);
 
   if (getVideo(db, videoId).state === 'SCRIPT_APPROVED') {
-    const ok = await runStage(ctx, videoId, { from: 'SCRIPT_APPROVED', running: 'TTS_RUNNING', done: 'TTS_DONE', failed: 'FAILED_TTS', counter: 'tts_attempts' }, () =>
-      report.step('tts', async () => {
-        const script = scriptOf(getVideo(db, videoId));
-        const result = await ports.tts.synthesize({
-          ssml: narrationOf(script).map(escapeHtml).join(' '),
-          ratePct: config.tts.ratePct,
-          outputPath: paths.narration,
-        });
-        const timings: Timings = { durationMs: result.durationMs, wordBoundaries: result.wordBoundaries };
-        writeFileSync(paths.timings, JSON.stringify(timings));
-        setColumns(db, videoId, { tts_provider: result.provider, tts_chars: result.billedChars, duration_ms: result.durationMs });
-      }),
-    );
-    if (!ok) return;
+    if (!(await runNarrationStage(ctx, videoId))) return;
   }
 
   const ok = await runStage(ctx, videoId, { from: 'TTS_DONE', running: 'RENDERING', done: 'RENDERED', failed: 'FAILED_RENDER', counter: 'render_attempts' }, async () => {
     const script = scriptOf(getVideo(db, videoId));
-    const timings = JSON.parse(readFileSync(paths.timings, 'utf8')) as Timings;
+    const timings = JSON.parse(readFileSync(paths.timings, 'utf8')) as NarrationTimings;
     const rendered = await report.step('render', () =>
       ports.renderer.render({
         videoId,
@@ -138,38 +122,16 @@ async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string, f
   }
 }
 
-interface Stage {
-  from: VideoState;
-  running: VideoState;
-  done: VideoState;
-  failed: VideoState;
-  counter: 'tts_attempts' | 'render_attempts';
-}
-
 /** CAS into the running state (counting the attempt), do the work, CAS to done or parked. */
 async function runStage(ctx: PipelineContext, videoId: string, stage: Stage, work: () => Promise<void>): Promise<boolean> {
-  const { db, ports } = ctx;
-  const started = writeTransaction(db, () => {
-    if (!transitionVideoState(db, ports.clock, { videoId, from: stage.from, to: stage.running })) return false;
-    db.prepare(`UPDATE videos SET ${stage.counter} = ${stage.counter} + 1 WHERE id = ?`).run(videoId);
-    return true;
-  });
-  if (!started) return false;
-  ctx.report.video(videoId, stage.running);
+  if (!enterStage(ctx, videoId, stage)) return false;
   try {
     await work();
   } catch (error) {
-    ctx.log.error(`${stage.running} failed for ${videoId}`, error);
-    writeTransaction(db, () => {
-      if (transitionVideoState(db, ports.clock, { videoId, from: stage.running, to: stage.failed })) {
-        recordVideoError(db, ctx.log, videoId, error);
-      }
-    });
-    ctx.report.video(videoId, stage.failed);
-    ctx.report.note(`Lỗi: ${ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+    parkStage(ctx, videoId, stage, error);
     return false;
   }
-  if (!transitionVideoState(db, ports.clock, { videoId, from: stage.running, to: stage.done })) {
+  if (!transitionVideoState(ctx.db, ctx.ports.clock, { videoId, from: stage.running, to: stage.done })) {
     throw new Error(`Video ${videoId} left ${stage.running} while it was running`);
   }
   ctx.report.video(videoId, stage.done);
