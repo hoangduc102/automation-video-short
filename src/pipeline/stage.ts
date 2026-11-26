@@ -13,12 +13,15 @@ export interface Stage {
   counter: 'tts_attempts' | 'render_attempts';
 }
 
-/** CAS into the stage's running state, counting the attempt; false when the CAS lost. */
-export function enterStage(ctx: PipelineContext, videoId: string, stage: Stage): boolean {
+/**
+ * CAS into the stage's running state, counting the attempt unless `countAttempt` is false (a
+ * retry of the same attempt); false when the CAS lost.
+ */
+export function enterStage(ctx: PipelineContext, videoId: string, stage: Stage, countAttempt = true): boolean {
   const { db, ports } = ctx;
   const started = writeTransaction(db, () => {
     if (!transitionVideoState(db, ports.clock, { videoId, from: stage.from, to: stage.running })) return false;
-    db.prepare(`UPDATE videos SET ${stage.counter} = ${stage.counter} + 1 WHERE id = ?`).run(videoId);
+    if (countAttempt) db.prepare(`UPDATE videos SET ${stage.counter} = ${stage.counter} + 1 WHERE id = ?`).run(videoId);
     return true;
   });
   if (started) ctx.report.video(videoId, stage.running);

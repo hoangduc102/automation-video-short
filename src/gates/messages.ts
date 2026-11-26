@@ -1,3 +1,5 @@
+import type { DurationWindow } from '../domain/duration-bucket.ts';
+import { formatRatePct } from '../domain/duration-fitting.ts';
 import type { Brief, Script } from '../domain/script.ts';
 import type { ReplyMarkup } from '../ports/telegram.ts';
 import { escapeHtml } from '../telegram/html.ts';
@@ -141,7 +143,7 @@ export function durationAlertMessage(input: {
   videoId: string;
   targetSeconds: number;
   durationMs: number;
-  window: { minMs: number; maxMs: number };
+  window: DurationWindow;
   pauseMs: number;
   ratePct: number;
   nonce: string;
@@ -149,12 +151,11 @@ export function durationAlertMessage(input: {
   const seconds = (ms: number) => (ms / 1000).toFixed(1);
   const whole = (ms: number) => String(Math.round(ms / 1000));
   const tooLong = input.durationMs > input.window.maxMs;
-  const rate = `${input.ratePct >= 0 ? '+' : ''}${input.ratePct}%`;
   return {
     text: [
       `⏱ <b>Video <code>${escapeHtml(input.videoId)}</code> lệch cửa sổ thời lượng</b>`,
       `Lời đọc dài ${seconds(input.durationMs)} s; nhóm ${input.targetSeconds} s chỉ nhận ${whole(input.window.minMs)}–${whole(input.window.maxMs)} s.`,
-      `Sau co giãn: nghỉ ${input.pauseMs} ms giữa các cảnh, tốc độ ${rate}.`,
+      `Sau co giãn: nghỉ ${input.pauseMs} ms giữa các cảnh, tốc độ ${formatRatePct(input.ratePct)}.`,
       `Video chưa render và vẫn thuộc nhóm ${input.targetSeconds} s. Đưa kịch bản về Cổng 1, sửa cho ${tooLong ? 'ngắn' : 'dài'} hơn rồi duyệt lại.`,
     ].join('\n'),
     replyMarkup: {

@@ -111,6 +111,23 @@ describe('Elastic Duration Fitting', () => {
     expect(timingsOf(scenario).durationMs).toBe(27508);
   });
 
+  it('fits again from the measured result when the first refit misses the window', async () => {
+    const scenario = await createScenario();
+    await approveScript(scenario);
+    // Pauses never come out shorter than 250 ms, so the pause-only refit (150 ms, predicted
+    // 27.81 s) still measures 28.21 s; the next refit has to move the rate.
+    scenario.tts.msPerWord = 474;
+    scenario.tts.minPauseMs = 250;
+
+    await scenario.runOnce();
+
+    expect(scenario.tts.requests).toHaveLength(3);
+    expect(scenario.tts.requests[1]).toMatchObject({ pauseMs: 150, ratePct: 8 });
+    expect(scenario.tts.requests[2]!.ratePct).toBeGreaterThan(8);
+    expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_rate_pct: scenario.tts.requests[2]!.ratePct });
+    expect(timingsOf(scenario).durationMs).toBeLessThanOrEqual(28000);
+  });
+
   it('slows the voice down within the band when the longest pauses are not enough', async () => {
     const scenario = await createScenario();
     await approveScript(scenario);
@@ -232,7 +249,8 @@ describe('Azure failures', () => {
     scenario.clock.advanceMs(15 * 60 * 1000);
     await scenario.runOnce();
 
-    expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_attempts: 2 });
+    // A retry after a transient failure is the same attempt (operator decision, ADR-0001 addendum).
+    expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_attempts: 1 });
   });
 
   it('parks the video in FAILED_TTS once Azure has failed for 6 hours', async () => {
@@ -248,7 +266,7 @@ describe('Azure failures', () => {
     scenario.clock.advanceMs(0.2 * HOUR);
     await scenario.runOnce();
 
-    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_TTS', tts_attempts: 3 });
+    expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_TTS', tts_attempts: 1 });
     expect(videoRow(scenario).error).toMatch(/503/);
     expect(scenario.telegram.messages.at(-1)!.text).toContain('FAILED_TTS');
   });
@@ -332,7 +350,7 @@ describe('Azure character usage', () => {
     expect(scenario.telegram.messages.at(-1)!.text).toMatch(/Azure.*400[.,]246.*500[.,]000.*80%/);
   });
 
-  it('does not alert again when the month was already past 80%', async () => {
+  it('repeats the warning on each later synthesis while the month stays past 80%', async () => {
     const scenario = await createScenario();
     scenario.openWritableDb().prepare(`INSERT INTO usage_counters (period, name, used) VALUES ('2026-11', 'azure_chars', 400000)`).run();
     await approveScript(scenario);
@@ -340,6 +358,7 @@ describe('Azure character usage', () => {
     await scenario.runOnce();
 
     expect(azureChars(scenario, '2026-11')).toBe(400346);
-    expect(scenario.telegram.messages.at(-1)!.text).not.toMatch(/80%/);
+    // A lost run report must not lose the warning, so it repeats rather than firing once.
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/Azure.*400[.,]346.*80%/);
   });
 });

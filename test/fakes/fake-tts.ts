@@ -11,6 +11,8 @@ import type { TtsProvider, TtsRequest, TtsResult, WordBoundary } from '../../src
 export class FakeTtsProvider implements TtsProvider {
   readonly requests: TtsRequest[] = [];
   msPerWord = 380;
+  /** A shorter pause comes out this long, so a prediction from the requested pause misses. */
+  minPauseMs = 0;
   readonly #errors: Error[] = [];
   #always: Error | null = null;
 
@@ -31,7 +33,7 @@ export class FakeTtsProvider implements TtsProvider {
     const segmentStartsMs: number[] = [];
     let at = 0;
     request.segments.forEach((segment, index) => {
-      if (index > 0) at += request.pauseMs;
+      if (index > 0) at += Math.max(request.pauseMs, this.minPauseMs);
       segmentStartsMs.push(Math.round(at));
       for (const text of segment.split(/\s+/).filter(Boolean)) {
         wordBoundaries.push({ text, offsetMs: Math.round(at), durationMs: Math.round(step * 0.8) });

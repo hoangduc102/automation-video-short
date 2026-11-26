@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sdk from 'microsoft-cognitiveservices-speech-sdk';
+import { formatRatePct } from '../domain/duration-fitting.ts';
 import { TtsError, type TtsProvider, type TtsRequest, type TtsResult, type WordBoundary } from '../ports/tts.ts';
 
 /** Azure reports audio offsets and durations in ticks of 100 ns (docs/research/azure-speech-f0.md §4). */
@@ -70,7 +71,7 @@ export class AzureTtsProvider implements TtsProvider {
 /** The SSML of one narration; the text is XML-escaped, never interpreted as markup. */
 export function buildSsml(voice: string, request: Pick<TtsRequest, 'segments' | 'pauseMs' | 'ratePct'>): string {
   const lang = voice.split('-').slice(0, 2).join('-');
-  const rate = `${request.ratePct >= 0 ? '+' : ''}${Math.round(request.ratePct * 10) / 10}%`;
+  const rate = formatRatePct(request.ratePct);
   const body = request.segments
     .map((text, index) => `${index > 0 ? `<break time="${Math.round(request.pauseMs)}ms"/>` : ''}<bookmark mark="${MARK_PREFIX}${index}"/>${escapeXml(text)}`)
     .join('');

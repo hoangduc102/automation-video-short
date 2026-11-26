@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, scriptOf, setColumns } from '../db/videos.ts';
+import { enterReview, getVideo, recordSentMessage, scriptOf, setColumns } from '../db/videos.ts';
 import { gate2Caption } from '../gates/messages.ts';
 import { pendingPaths } from '../storage/paths.ts';
 import type { PipelineContext } from './context.ts';
@@ -113,9 +113,7 @@ async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string, f
       caption: message.caption,
       replyMarkup: message.replyMarkup,
     });
-    ctx.db
-      .prepare(`UPDATE videos SET tg_message_id = ? WHERE id = ? AND callback_nonce = ?`)
-      .run(sent.messageId, videoId, nonce);
+    recordSentMessage(ctx.db, videoId, nonce, sent.messageId);
   } catch (error) {
     ctx.log.error(`gate2 message for ${videoId} was not sent`, error);
     ctx.report.note(`Tin duyệt video của ${videoId} chưa gửi được`);

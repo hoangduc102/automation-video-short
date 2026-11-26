@@ -58,6 +58,12 @@ export function fitNarration(
   return { pauseMs, ratePct };
 }
 
+/** A rate as SSML and the operator read it: `+8%`, `+10.6%`, `-2%`. */
+export function formatRatePct(ratePct: number): string {
+  const rounded = Math.round(ratePct * 10) / 10;
+  return `${rounded >= 0 ? '+' : ''}${rounded}%`;
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }

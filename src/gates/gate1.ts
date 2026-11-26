@@ -1,6 +1,6 @@
 import type { Db } from '../db/database.ts';
 import { recentVideos } from '../db/recent-videos.ts';
-import { getVideo, scriptOf } from '../db/videos.ts';
+import { getVideo, recordSentMessage, scriptOf } from '../db/videos.ts';
 import { componentHash, SIMILARITY_WINDOW, WORD_OVERLAP_WARNING, wordOverlap } from '../domain/anti-repetition.ts';
 import type { Brief, Script } from '../domain/script.ts';
 import { layer2ModelsOf } from '../llm/layer2.ts';
@@ -40,7 +40,7 @@ export async function sendGate1Message(
     nonce,
   });
   const sent = await deps.telegram.sendMessage({ chatId: deps.chatId, text: message.text, replyMarkup: message.replyMarkup });
-  db.prepare(`UPDATE videos SET tg_message_id = ? WHERE id = ? AND callback_nonce = ?`).run(sent.messageId, videoId, nonce);
+  recordSentMessage(db, videoId, nonce, sent.messageId);
 }
 
 function claimSources(db: Db, videoId: string): ClaimSource[] {

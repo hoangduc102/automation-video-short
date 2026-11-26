@@ -151,6 +151,14 @@ function assignNonce(db: Db, random: RandomSource, videoId: string): string {
   }
 }
 
+/**
+ * Stores the Telegram message that carries the buttons of `nonce`, only while that nonce is
+ * still the video's current one, so a late send never claims a newer message's place.
+ */
+export function recordSentMessage(db: Db, videoId: string, nonce: string, messageId: number): void {
+  db.prepare(`UPDATE videos SET tg_message_id = ? WHERE id = ? AND callback_nonce = ?`).run(messageId, videoId, nonce);
+}
+
 export function setColumns(db: Db, videoId: string, columns: Record<string, string | number | null>): void {
   const names = Object.keys(columns);
   for (const name of names) if (!/^[a-z_]+$/.test(name)) throw new Error(`bad column ${name}`);
