@@ -114,6 +114,8 @@ export function gate2Caption(input: {
   containsSyntheticMedia: boolean;
   ttsProvider: string;
   durationMs: number;
+  /** Set when the message carries the 540p proxy: the original's size in MB. */
+  proxyOfMb?: string;
   nonce: string;
 }): { caption: string; replyMarkup: ReplyMarkup } {
   const { script } = input;
@@ -122,6 +124,9 @@ export function gate2Caption(input: {
     `<b>${field(script.title, 120)}</b>`,
     `Tags: ${field(script.tags.join(', '), 300)}`,
     `containsSyntheticMedia: ${input.containsSyntheticMedia} · TTS: ${field(input.ttsProvider, 40)} · ${(input.durationMs / 1000).toFixed(1)}s`,
+    ...(input.proxyOfMb === undefined
+      ? []
+      : [`Đây là bản xem trước 540p; YouTube nhận bản gốc ${field(input.proxyOfMb, 10)} MB`]),
   ].join('\n');
   // Every head field is bounded, so the head always fits and the description gets the rest.
   const room = CAPTION_LIMIT - head.length - 2;

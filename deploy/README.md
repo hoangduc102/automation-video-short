@@ -13,6 +13,10 @@ Chromium, and encodes it with FFmpeg up to Gate 2. Telegram is in memory, YouTub
 dry run, and no `.env` or secret is read. It prints `smoke: ok {...}` and exits 0, or
 prints `smoke: FAILED: <reason>` and exits 1.
 
+Since ticket 11 the smoke video is mixed with the bundled music and SFX, so `assets/audio/`
+needs at least one `music` and one `whoosh` file recorded in `assets/LICENSES.md` before the
+smoke test (or any `run-once`) can start; otherwise it stops with a configuration error.
+
 ```bash
 deploy/smoke-arm64.sh
 ```

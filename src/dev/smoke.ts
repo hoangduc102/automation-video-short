@@ -26,6 +26,8 @@ const SMOKE_OPERATOR = '100000001';
 export interface SmokeDeps {
   /** An empty data directory the smoke run owns; never the operator's real DATA_DIR. */
   dataDir: string;
+  /** The project's `assets/`: the smoke video mixes the bundled, licensed music and SFX. */
+  assetsDir: string;
   /** A loopback port nothing else uses, so the smoke run never meets a real run's Run Lock. */
   runLockPort: number;
   /** Only SMOKE_PASSTHROUGH_KEYS are read from it; secrets are placeholders. */
@@ -59,6 +61,7 @@ export async function runSmoke(deps: SmokeDeps): Promise<SmokeResult> {
   const pipeline = () =>
     runOnce({
       env,
+      assetsDir: deps.assetsDir,
       ports: { ...deps.ports, telegram },
       workPorts: deps.workPorts,
       logSink: deps.logSink,

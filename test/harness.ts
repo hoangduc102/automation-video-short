@@ -58,6 +58,38 @@ export function validEnv(dataDir: string, runLockPort: number): Record<string, s
   };
 }
 
+/** The rows `writeTestAudioAssets` records; tests rewrite `assets/LICENSES.md` from them. */
+export const TEST_AUDIO_ROWS = [
+  '| audio/music/test-ambient.wav | music | Test ambient | Test author | https://example.invalid/ambient | CC0-1.0 | 2026-11-20 | no | test fixture |',
+  '| audio/sfx/test-whoosh.wav | whoosh | Test whoosh | Test author | https://example.invalid/whoosh | CC0-1.0 | 2026-11-20 | no | test fixture |',
+] as const;
+
+/** Writes `assets/LICENSES.md` with the audio table header and the given rows. */
+export function writeLicenses(assetsDir: string, rows: readonly string[]): void {
+  writeFileSync(
+    join(assetsDir, 'LICENSES.md'),
+    [
+      '# Asset licenses',
+      '',
+      '## Audio',
+      '',
+      '| file | role | title | author | source_url | license | downloaded_on | ai_generated | evidence |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      ...rows,
+      '',
+    ].join('\n'),
+  );
+}
+
+/** Placeholder audio files (the fake Encoder never decodes them) and their license rows. */
+function writeTestAudioAssets(assetsDir: string): void {
+  for (const file of ['audio/music/test-ambient.wav', 'audio/sfx/test-whoosh.wav']) {
+    mkdirSync(dirname(join(assetsDir, file)), { recursive: true });
+    writeFileSync(join(assetsDir, file), 'placeholder audio');
+  }
+  writeLicenses(assetsDir, TEST_AUDIO_ROWS);
+}
+
 /** Finds a loopback port that is free right now, so parallel test files never share a Run Lock. */
 export async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -78,6 +110,8 @@ afterEach(() => {
 
 export interface Scenario {
   dataDir: string;
+  /** The bundled assets directory (`assets/` in the repository), with licensed test audio. */
+  assetsDir: string;
   env: Record<string, string | undefined>;
   telegram: FakeTelegramClient;
   clock: FakeClock;
@@ -125,6 +159,8 @@ export interface Scenario {
 export async function createScenario(): Promise<Scenario> {
   const dataDir = mkdtempSync(join(tmpdir(), 'shorts-scenario-'));
   const topicsDir = mkdtempSync(join(tmpdir(), 'shorts-topics-'));
+  const assetsDir = mkdtempSync(join(tmpdir(), 'shorts-assets-'));
+  writeTestAudioAssets(assetsDir);
   const openConnections: Database.Database[] = [];
   let approver: Approver | undefined;
   let nextUpdateId = 1;
@@ -133,10 +169,12 @@ export async function createScenario(): Promise<Scenario> {
     for (const db of openConnections) db.close();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(topicsDir, { recursive: true, force: true });
+    rmSync(assetsDir, { recursive: true, force: true });
   });
 
   const scenario: Scenario = {
     dataDir,
+    assetsDir,
     env: validEnv(dataDir, await freePort()),
     telegram: new FakeTelegramClient(),
     clock: new FakeClock(),
@@ -154,6 +192,7 @@ export async function createScenario(): Promise<Scenario> {
     runOnce: () =>
       runOnce({
         env: scenario.env,
+        assetsDir: scenario.assetsDir,
         ports: {
           telegram: scenario.telegram,
           clock: scenario.clock,

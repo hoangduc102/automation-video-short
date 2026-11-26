@@ -28,7 +28,8 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 
 # --- runtime ---
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
-# Package list of plan §4. Fonts: Liberation stands in for Arial; Noto for emoji.
+# Package list of plan §4. The render uses only the fonts bundled from node_modules (plan §9);
+# the system fonts are a fallback for anything else Chromium draws.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       chromium ffmpeg python3 python3-pip sqlite3 fonts-liberation fonts-noto-color-emoji ca-certificates \
@@ -46,6 +47,8 @@ WORKDIR /app
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json package-lock.json tsconfig.json ./
 COPY --chown=node:node remotion ./remotion
+# Music, SFX and assets/LICENSES.md (plan §8, ADR-0006); run-once refuses to start without them.
+COPY --chown=node:node assets ./assets
 COPY --chown=node:node src ./src
 # Bundle Remotion once with the image and reuse it (plan §9).
 RUN node --import tsx src/cli/bin.ts bundle-remotion \

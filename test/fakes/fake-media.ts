@@ -35,21 +35,37 @@ export class FakeRenderer implements Renderer {
   }
 }
 
-/** Writes placeholder outputs of `encodedBytes` so size rules can be exercised. */
+/**
+ * Writes placeholder outputs of `encodedBytes` so size rules can be exercised;
+ * `nextEncodesWrite` scripts the sizes of the next encodes, one per call.
+ */
 export class FakeEncoder implements Encoder {
   readonly mixes: MixRequest[] = [];
   readonly encodes: EncodeRequest[] = [];
   readonly proxies: ProxyRequest[] = [];
   encodedBytes = 10 * 1024 * 1024;
+  readonly #nextSizes: number[] = [];
+  readonly #errors: Error[] = [];
+
+  nextEncodesWrite(...bytes: number[]): void {
+    this.#nextSizes.push(...bytes);
+  }
+
+  /** The next mix fails with each error in turn. */
+  failNextMix(...errors: Error[]): void {
+    this.#errors.push(...errors);
+  }
 
   async mixAudio(request: MixRequest): Promise<void> {
     this.mixes.push(request);
+    const error = this.#errors.shift();
+    if (error) throw error;
     touch(request.outputPath, 1024);
   }
 
   async encode(request: EncodeRequest): Promise<void> {
     this.encodes.push(request);
-    touch(request.outputPath, this.encodedBytes);
+    touch(request.outputPath, this.#nextSizes.shift() ?? this.encodedBytes);
   }
 
   async makeProxy(request: ProxyRequest): Promise<void> {

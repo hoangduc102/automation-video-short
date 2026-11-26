@@ -17,6 +17,7 @@
     "test:render": "vitest run --config vitest.render.config.ts"
   },
   "dependencies": {
+    "@fontsource/inter": "5.3.0",
     "@remotion/bundler": "4.0.544",
     "@remotion/renderer": "4.0.544",
     "better-sqlite3": "^13.2.0",
@@ -26,6 +27,7 @@
     "react-dom": "19.3.1",
     "remotion": "4.0.544",
     "tsx": "^4.23.15",
+    "twemoji-colr-font": "15.0.3",
     "yaml": "2.8.1",
     "zod": "^4.6.7"
   },

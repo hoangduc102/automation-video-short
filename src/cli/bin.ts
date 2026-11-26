@@ -31,6 +31,8 @@ import { runTopics, type TopicsCommand } from '../topics/run-topics.ts';
 
 /** This file lives at `<project>/src/cli/bin.ts`. */
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+/** Fonts come from node_modules; music, SFX and their licenses from here (plan §8, §9). */
+const ASSETS_DIR = join(PROJECT_ROOT, 'assets');
 const COMMANDS = ['run-once', 'approver', 'topics', 'seed-fixture', 'ensure-browser', 'smoke', 'bundle-remotion'] as const;
 type Command = (typeof COMMANDS)[number];
 const USAGE = `Usage: bin.ts <${COMMANDS.join(' | ')}>\n       bin.ts topics sync\n       bin.ts topics refresh <slug>`;
@@ -90,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
     case 'run-once': {
       const outcome = await runOnce({
         env,
+        assetsDir: ASSETS_DIR,
         ports: { telegram, clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },
         workPorts: (config) =>
           workPorts(config, providerLlm(config), azureTts(config)),
@@ -174,6 +177,7 @@ async function smoke(): Promise<number> {
   try {
     const result = await runSmoke({
       dataDir,
+      assetsDir: ASSETS_DIR,
       runLockPort: await freeLoopbackPort(),
       hostEnv: process.env,
       ports: { clock: systemClock, random: cryptoRandomSource, systemProbe: new NodeSystemProbe(PROJECT_ROOT) },

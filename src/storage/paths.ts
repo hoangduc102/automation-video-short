@@ -12,6 +12,10 @@ export function pendingPaths(dataDir: string, videoId: string) {
     narration: join(dir, 'narration.wav'),
     timings: join(dir, 'timings.json'),
     render: join(dir, 'render.mp4'),
+    /** Narration, ducked music and SFX after two-pass loudness normalization. */
+    mix: join(dir, 'mix.wav'),
     final: join(dir, 'final.mp4'),
+    /** 540x960 copy sent to Telegram when final.mp4 exceeds TELEGRAM_MAX_MB. */
+    proxy: join(dir, 'proxy.mp4'),
   };
 }

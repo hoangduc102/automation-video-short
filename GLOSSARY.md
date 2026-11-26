@@ -102,6 +102,10 @@ _Avoid_: Revision count, diff score
 Post-TTS timing adjustment that absorbs minor duration variance by tuning inter-scene pauses first (`150–400 ms`) and speech rate second (within `TTS_RATE ± 4` points), avoiding script regeneration after Gate 1 approval. A narration still outside its Duration Bucket's window afterwards is held at `TTS_DONE` and returned to Gate 1 by the operator, never moved to another bucket.
 _Avoid_: Audio stretching, script trimming
 
+**Render Plan**:
+Everything the renderer draws for one video, decided by the pipeline from the approved script and the narration's Word Boundaries: the hook and each scene with its frames and stage component, and the karaoke caption lines of 3–4 words. The Remotion composition only paints it.
+_Avoid_: Storyboard, timeline, render props
+
 **Orphaned Run**:
 A video generation run interrupted before reaching Gate 1 (while in `CREATED` through `SCRIPT_VERIFIED`), which is marked failed on startup recovery so its topic can be released.
 _Avoid_: Zombie job, stuck task

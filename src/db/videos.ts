@@ -29,6 +29,8 @@ export interface VideoRecord {
   /** The model(s) whose `verify` and `policy` answers passed the script, for Gate 1 (ADR-0002). */
   verifier_llm_model: string | null;
   tts_provider: string | null;
+  /** Render stage starts, at most 2 (ADR-0001). */
+  render_attempts: number;
   /** Speech rate the narration was finally spoken at, in percent (Elastic Duration Fitting). */
   tts_rate_pct: number | null;
   /** Total silence between segments of the narration. */

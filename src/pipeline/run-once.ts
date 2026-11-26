@@ -6,6 +6,7 @@ import {
   type PipelineConfig,
 } from '../config/config.ts';
 import type { Env } from '../config/env-reader.ts';
+import { loadAudioLibrary, type AudioLibrary } from '../assets/audio-library.ts';
 import { databaseFile, openDatabase } from '../db/database.ts';
 import { createLogger, describeError, secretsFromEnv, type LogSink, type Logger } from '../logging/logger.ts';
 import type { TelegramClient } from '../ports/telegram.ts';
@@ -24,6 +25,8 @@ export type { CorePorts, PipelinePorts, WorkPorts } from './context.ts';
 
 export interface PipelineDeps {
   env: Env;
+  /** The bundled assets (`assets/`: LICENSES.md and audio/), checked before any work. */
+  assetsDir: string;
   ports: CorePorts;
   /** Builds the working ports once the configuration is valid (tests return fakes). */
   workPorts: (config: PipelineConfig) => WorkPorts;
@@ -69,12 +72,14 @@ export async function runOnce(deps: PipelineDeps): Promise<RunOutcome> {
   try {
     const db = openDatabase(databaseFile(readDataDir(env)));
     try {
+      let audio: AudioLibrary;
       try {
         config = loadPipelineConfig(env, ports.systemProbe);
+        audio = loadAudioLibrary(deps.assetsDir);
       } catch (error) {
         return { exitCode: exitOnConfigError(log, error) };
       }
-      const ctx: PipelineContext = { db, config, ports: { ...ports, ...deps.workPorts(config) }, log, report };
+      const ctx: PipelineContext = { db, config, audio, ports: { ...ports, ...deps.workPorts(config) }, log, report };
       await doOneUnitOfWork(ctx);
       try {
         await ports.telegram.sendMessage({ chatId: config.telegram.chatId, text: report.format() });

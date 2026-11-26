@@ -67,7 +67,7 @@ export function cannedScript(snapshotId: number, targetSeconds: number): Script 
         narration: 'They compare the middle plan against the bad one, and it suddenly looks smart.',
         headline: 'The new reference point',
         component: 'SplitVerdict',
-        data: {},
+        data: { left: { label: 'Price alone' }, right: { label: 'Vs the decoy' }, winner: 'right' },
         claim_ids: ['c2'],
       },
       {

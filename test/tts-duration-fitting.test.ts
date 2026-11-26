@@ -50,22 +50,20 @@ describe('narration synthesis', () => {
 
     await scenario.runOnce();
 
-    const timings = scenario.renderer.requests[0]!.timings as {
-      durationMs: number;
-      segments: { startMs: number; endMs: number }[];
-      wordBoundaries: { text: string; offsetMs: number }[];
-    };
-    // Hook: 10 words of 351.85 ms, then a 250 ms pause before scene 1.
-    expect(timings.durationMs).toBe(22815);
-    expect(timings.segments).toHaveLength(5);
-    expect(timings.segments[0]).toEqual({ startMs: 0, endMs: 3769 });
-    expect(timings.segments[1]!.startMs).toBe(3769);
-    expect(timings.segments.at(-1)!.endMs).toBe(22815);
-    expect(timings.wordBoundaries[10]).toMatchObject({ text: 'In', offsetMs: 3769 });
+    const { plan } = scenario.renderer.requests[0]!;
+    // 22 815 ms of narration at 30 FPS; the hook (10 words of 351.85 ms) and its 250 ms
+    // pause end at 3769 ms, frame 113, where scene 1 starts.
+    expect(plan.durationInFrames).toBe(685);
+    expect(plan.scenes).toHaveLength(5);
+    expect(plan.scenes[0]).toMatchObject({ startFrame: 0, endFrame: 113 });
+    expect(plan.scenes[1]!.startFrame).toBe(113);
+    expect(plan.scenes.at(-1)!.endFrame).toBe(685);
+    expect(plan.captions[3]!.words[0]).toMatchObject({ text: 'In', startFrame: 113 });
   });
 });
 
-const timingsOf = (scenario: Scenario) => scenario.renderer.requests[0]!.timings as { durationMs: number };
+/** The narration length the renderer received, in whole frames at 30 FPS. */
+const framesOf = (scenario: Scenario) => scenario.renderer.requests[0]!.plan.durationInFrames;
 
 describe('Elastic Duration Fitting', () => {
   it('absorbs a small overrun by shortening the pauses, keeping the rate', async () => {
@@ -81,7 +79,7 @@ describe('Elastic Duration Fitting', () => {
       { pauseMs: 150, ratePct: 8 },
     ]);
     expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_rate_pct: 8, pause_total_ms: 600, tts_chars: 692 });
-    expect(timingsOf(scenario).durationMs).toBe(27811);
+    expect(framesOf(scenario)).toBe(835); // 27 811 ms
   });
 
   it('absorbs a small underrun by lengthening the pauses, keeping the rate', async () => {
@@ -94,7 +92,7 @@ describe('Elastic Duration Fitting', () => {
 
     expect(scenario.tts.requests.at(-1)).toMatchObject({ pauseMs: 400, ratePct: 8 });
     expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_rate_pct: 8, pause_total_ms: 1600 });
-    expect(timingsOf(scenario).durationMs).toBe(22324);
+    expect(framesOf(scenario)).toBe(670); // 22 324 ms
   });
 
   it('speeds the voice up within the band when the shortest pauses are not enough', async () => {
@@ -108,7 +106,7 @@ describe('Elastic Duration Fitting', () => {
     // Aiming at 27.5 s: 1.08 · 27,556 / (27,500 − 600) = 1.106, so +10.6%.
     expect(scenario.tts.requests.at(-1)).toMatchObject({ pauseMs: 150, ratePct: 10.6 });
     expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_rate_pct: 10.6, pause_total_ms: 600 });
-    expect(timingsOf(scenario).durationMs).toBe(27508);
+    expect(framesOf(scenario)).toBe(826); // 27 508 ms
   });
 
   it('fits again from the measured result when the first refit misses the window', async () => {
@@ -125,7 +123,7 @@ describe('Elastic Duration Fitting', () => {
     expect(scenario.tts.requests[1]).toMatchObject({ pauseMs: 150, ratePct: 8 });
     expect(scenario.tts.requests[2]!.ratePct).toBeGreaterThan(8);
     expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', tts_rate_pct: scenario.tts.requests[2]!.ratePct });
-    expect(timingsOf(scenario).durationMs).toBeLessThanOrEqual(28000);
+    expect(framesOf(scenario)).toBeLessThanOrEqual(840); // 28 000 ms
   });
 
   it('slows the voice down within the band when the longest pauses are not enough', async () => {

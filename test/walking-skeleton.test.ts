@@ -289,7 +289,7 @@ describe('walking skeleton: approved script to Gate 2', () => {
 
     const report = scenario.telegram.messages.at(-1)!.text;
     expect(report).toContain('VIDEO_REVIEW');
-    expect(report).toMatch(/tts \d+\.\ds · render \d+\.\ds · encode \d+\.\ds · gate2 \d+\.\ds/);
+    expect(report).toMatch(/tts \d+\.\ds · render \d+\.\ds · mix \d+\.\ds · encode \d+\.\ds · gate2 \d+\.\ds/);
   });
 
   it('resends Gate 2 on the next run, without rendering again, when the video was not delivered', async () => {
@@ -325,12 +325,13 @@ describe('walking skeleton: approved script to Gate 2', () => {
     expect(scenario.telegram.messages.at(-1)!.text).toContain('FAILED_TTS');
   });
 
-  it('parks the video in FAILED_RENDER when rendering fails', async () => {
+  it('parks the video in FAILED_RENDER when rendering fails on both attempts', async () => {
     const scenario = await createScenario();
     const { gate1 } = await reachGate1(scenario);
     await scenario.press(buttonsOf(gate1).named(/Duyệt/));
-    scenario.renderer.failNext(new Error('browser crashed'));
+    scenario.renderer.failNext(new Error('browser crashed'), new Error('browser crashed'));
 
+    await scenario.runOnce();
     await scenario.runOnce();
 
     expect(videoRow(scenario)).toMatchObject({ state: 'FAILED_RENDER' });

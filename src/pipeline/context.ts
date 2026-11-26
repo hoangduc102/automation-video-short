@@ -1,3 +1,4 @@
+import type { AudioLibrary } from '../assets/audio-library.ts';
 import type { PipelineConfig } from '../config/config.ts';
 import type { Db } from '../db/database.ts';
 import type { Logger } from '../logging/logger.ts';
@@ -34,6 +35,8 @@ export type PipelinePorts = CorePorts & WorkPorts;
 export interface PipelineContext {
   db: Db;
   config: PipelineConfig;
+  /** The licensed music and SFX checked at startup (ADR-0006). */
+  audio: AudioLibrary;
   ports: PipelinePorts;
   log: Logger;
   report: RunReport;
