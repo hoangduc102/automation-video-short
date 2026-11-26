@@ -8,8 +8,12 @@ const run = promisify(execFile);
 const TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_BUFFER = 16 * 1024 * 1024;
 
-/** Loudness targets of plan §8: -14 LUFS integrated, -1.5 dBTP true peak. */
-const LOUDNESS = 'I=-14:TP=-1.5:LRA=11';
+/**
+ * Loudness targets of plan §8: -14 LUFS integrated, -1.5 dBTP true peak on the delivered file.
+ * AAC encoding raises true peaks by a few tenths of a dB (measured +0.2 dB), so the mix is
+ * limited 0.5 dB lower and the encoded file still stays at or below -1.5 dBTP.
+ */
+const LOUDNESS = 'I=-14:TP=-2.0:LRA=11';
 /** Background music level before ducking (plan §8). */
 const MUSIC_DB = -24;
 /** Transition SFX sit under the voice. */

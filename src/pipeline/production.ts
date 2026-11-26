@@ -1,23 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
 import { musicFor } from '../assets/audio-library.ts';
-import type { Db } from '../db/database.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { enterReview, getVideo, recordSentMessage, recordVideoError, scriptOf, setColumns } from '../db/videos.ts';
-import { writeTransaction } from '../db/write-transaction.ts';
+import { topicCategory } from '../db/topics.ts';
+import { enterReview, getVideo, recordSentMessage, scriptOf, setColumns } from '../db/videos.ts';
 import { gate2Caption } from '../gates/messages.ts';
 import type { MixRequest } from '../ports/media.ts';
-import { buildRenderPlan } from '../render/render-plan.ts';
+import { buildRenderPlan, type NarrationTimings } from '../render/render-plan.ts';
 import { pendingPaths } from '../storage/paths.ts';
 import type { PipelineContext } from './context.ts';
-import { HELD_FOR_DURATION, runNarrationStage, type NarrationTimings } from './narration.ts';
+import { HELD_FOR_DURATION, runNarrationStage } from './narration.ts';
 import { resendUnsentReviews } from './resend.ts';
-import { enterStage, parkStage, type Stage } from './stage.ts';
+import { enterStage, parkStage, rollBackStage, type Stage } from './stage.ts';
 
 const RENDER_STAGE: Stage = { from: 'TTS_DONE', running: 'RENDERING', done: 'RENDERED', failed: 'FAILED_RENDER', counter: 'render_attempts' };
 /** Render attempts before a failure parks the video (ADR-0001: `render_attempts`, max 2). */
 const MAX_RENDER_ATTEMPTS = 2;
-/** `state_log.note` prefix of a RENDERING → TTS_DONE rollback the next run retries. */
+/** `state_log.note` prefix of a RENDERING → TTS_DONE rollback after a failed attempt. */
 const RETRY_NOTE = 'render retry';
 /** Generous bound for a 1080x1920 render of up to 55 s at concurrency 1 (plan §9). */
 const RENDER_TIMEOUT_MS = 20 * 60 * 1000;
@@ -106,19 +105,11 @@ function resourceShortage(ctx: PipelineContext): string | null {
  * run renders it again. Returns false when the attempts are used up.
  */
 function retryNextRun(ctx: PipelineContext, videoId: string, error: unknown): boolean {
-  const { db, ports } = ctx;
-  const attempts = getVideo(db, videoId).render_attempts;
+  const attempts = getVideo(ctx.db, videoId).render_attempts;
   if (attempts >= MAX_RENDER_ATTEMPTS) return false;
-  const reason = ctx.log.redact(error instanceof Error ? error.message : String(error)).slice(0, 300);
-  const rolledBack = writeTransaction(db, () => {
-    const note = `${RETRY_NOTE}: ${reason}`;
-    if (!transitionVideoState(db, ports.clock, { videoId, from: 'RENDERING', to: 'TTS_DONE', note })) return false;
-    recordVideoError(db, ctx.log, videoId, error);
-    return true;
-  });
-  if (!rolledBack) return false;
+  const reason = rollBackStage(ctx, videoId, RENDER_STAGE, RETRY_NOTE, error);
+  if (reason === null) return false;
   ctx.log.error(`render attempt ${attempts} of ${videoId} failed; the next run retries`, error);
-  ctx.report.video(videoId, 'TTS_DONE');
   ctx.report.note(`Render lỗi (${reason}); lượt sau thử lại (lần ${attempts + 1}/${MAX_RENDER_ATTEMPTS})`);
   return true;
 }
@@ -134,7 +125,11 @@ async function renderVideo(ctx: PipelineContext, videoId: string): Promise<void>
   const paths = pendingPaths(config.dataDir, videoId);
   const video = getVideo(db, videoId);
   const timings = JSON.parse(readFileSync(paths.timings, 'utf8')) as NarrationTimings;
-  const plan = buildRenderPlan({ script: scriptOf(video), category: topicCategory(db, video.topic_id), timings });
+  const { plan, unfit } = buildRenderPlan({ script: scriptOf(video), category: topicCategory(db, video.topic_id), timings });
+  for (const { scene, component } of unfit) {
+    ctx.log.warn(`scene ${scene} of ${videoId}: ${component} data does not fit; the headline is shown`);
+    report.note(`Cảnh ${scene}: dữ liệu ${component} không hợp lệ, hiện headline thay cho component`);
+  }
   const rendered = await report.step('render', () =>
     ports.renderer.render({ videoId, plan, outputPath: paths.render, timeoutMs: RENDER_TIMEOUT_MS }),
   );
@@ -162,7 +157,8 @@ async function renderVideo(ctx: PipelineContext, videoId: string): Promise<void>
     media = await encode('re-encode', maxrateKbps);
   }
   if (media.sizeBytes > FILE_CEILING_BYTES) {
-    report.note(`⚠️ final.mp4 vẫn ${megabytes(media.sizeBytes)} MB sau ${MAX_REENCODES} lần mã hóa lại (trần 45 MB)`);
+    // The delivered file always stays under the ceiling (plan §8); this attempt failed.
+    throw new Error(`final.mp4 is ${megabytes(media.sizeBytes)} MB after ${MAX_REENCODES} re-encodes, above the 45 MB ceiling`);
   }
 
   // A proxy left by an earlier render of this video must never stand in for this one.
@@ -195,11 +191,14 @@ export function resendUnsentGate2(ctx: PipelineContext): Promise<void> {
   });
 }
 
-/** The file Gate 2 shows: the original, or its 540p proxy when the original exceeds TELEGRAM_MAX_MB. */
+/**
+ * The file Gate 2 shows: the 540p proxy when the render made one (the original exceeded
+ * TELEGRAM_MAX_MB then), otherwise the original. Decided from the files, so a later change of
+ * TELEGRAM_MAX_MB cannot point a resend at a proxy that was never made.
+ */
 function gate2File(ctx: PipelineContext, videoId: string): { filePath: string; proxy: boolean } {
   const paths = pendingPaths(ctx.config.dataDir, videoId);
-  const bytes = getVideo(ctx.db, videoId).file_bytes ?? 0;
-  const proxy = bytes > ctx.config.ops.telegramMaxMb * MB;
+  const proxy = existsSync(paths.proxy);
   return { filePath: proxy ? paths.proxy : paths.final, proxy };
 }
 
@@ -212,7 +211,7 @@ async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string): 
     containsSyntheticMedia: ctx.config.youtube.syntheticMediaFlag,
     ttsProvider: video.tts_provider ?? 'unknown',
     durationMs: video.duration_ms ?? 0,
-    ...(proxy ? { proxyOfMb: megabytes(video.file_bytes ?? 0) } : {}),
+    ...(proxy ? { proxyOfBytes: video.file_bytes ?? 0 } : {}),
     nonce,
   });
   try {
@@ -227,12 +226,6 @@ async function sendGate2(ctx: PipelineContext, videoId: string, nonce: string): 
     ctx.log.error(`gate2 message for ${videoId} was not sent`, error);
     ctx.report.note(`Tin duyệt video của ${videoId} chưa gửi được`);
   }
-}
-
-function topicCategory(db: Db, topicId: number): string {
-  const category = db.prepare(`SELECT category FROM topics WHERE id = ?`).pluck().get(topicId) as string | undefined;
-  if (category === undefined) throw new Error(`Topic ${topicId} not found`);
-  return category;
 }
 
 /** A whoosh at the start of every scene after the hook (plan §8), cycling through the whooshes. */

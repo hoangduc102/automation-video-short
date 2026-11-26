@@ -7,7 +7,7 @@ import { afterEach } from 'vitest';
 import { openApprover, type Approver } from '../src/approver/approver.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { cannedBrief, cannedScript } from '../src/dev/fixture.ts';
-import { toGeneratedScript } from '../src/domain/script.ts';
+import { toGeneratedScript, type Script } from '../src/domain/script.ts';
 import { seedFixtureTopic } from '../src/dev/seed.ts';
 import { runOnce, type RunOutcome } from '../src/pipeline/run-once.ts';
 import type { InlineButton, TelegramUpdate } from '../src/ports/telegram.ts';
@@ -147,8 +147,11 @@ export interface Scenario {
   press(button: InlineButton, as?: { userId?: string; chatId?: string }): Promise<void>;
   /** Sends a text message as the operator, as a reply to `replyToMessageId` when given. */
   reply(text: string, replyToMessageId?: number, as?: { userId?: string; chatId?: string }): Promise<void>;
-  /** Seeds the fixture Topic and scripts the fake LLM to return its canned brief and script. */
-  seedFixture(): { topicId: number; snapshotId: number };
+  /**
+   * Seeds the fixture Topic and scripts the fake LLM to return its canned brief and script,
+   * or the script `withScript` derives from the canned one.
+   */
+  seedFixture(withScript?: (canned: Script) => Script): { topicId: number; snapshotId: number };
   /** Opens the scenario's real SQLite file for assertions on the resulting state. */
   openDb(): Database.Database;
   /** Opens it for writing, to set up states the pipeline has not produced itself. */
@@ -266,12 +269,12 @@ export async function createScenario(): Promise<Scenario> {
       });
       await (await scenario.startApprover()).settled();
     },
-    seedFixture: () => {
+    seedFixture: (withScript = (canned) => canned) => {
       const db = openDatabase(join(dataDir, 'system.db'));
       try {
         const seeded = seedFixtureTopic(db, scenario.clock);
         scenario.llm.respond('brief', { output: cannedBrief() });
-        scenario.llm.respond('script', { output: toGeneratedScript(cannedScript(seeded.snapshotId, 25)) });
+        scenario.llm.respond('script', { output: toGeneratedScript(withScript(cannedScript(seeded.snapshotId, 25))) });
         return seeded;
       } finally {
         db.close();

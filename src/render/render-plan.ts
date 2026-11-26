@@ -72,15 +72,28 @@ const SplitVerdictDataSchema = z
   .strict();
 type SplitVerdictData = z.infer<typeof SplitVerdictDataSchema>;
 
-/** The narration's timings as the TTS stage saved them (`pending/{video_id}/timings.json`). */
-export interface PlanTimings {
+/**
+ * The narration's timings as the TTS stage saves them (`pending/{video_id}/timings.json`):
+ * its length, each segment's span, and every word.
+ */
+export interface NarrationTimings {
   durationMs: number;
-  /** The hook (0), then each scene. */
+  /** The hook (0), then each scene; a segment lasts until the next one starts. */
   segments: { startMs: number; endMs: number }[];
   wordBoundaries: WordBoundary[];
 }
 
-export function buildRenderPlan(input: { script: Script; category: string; timings: PlanTimings }): RenderPlan {
+/** A scene whose implemented component got data of the wrong shape, so it shows its headline. */
+export interface UnfitScene {
+  /** 1-based, as in the Edit Sheet's `scene{i}` keys. */
+  scene: number;
+  component: string;
+}
+
+export function buildRenderPlan(input: { script: Script; category: string; timings: NarrationTimings }): {
+  plan: RenderPlan;
+  unfit: UnfitScene[];
+} {
   const { script, timings } = input;
   if (timings.segments.length !== script.scenes.length + 1) {
     throw new Error(`timings have ${timings.segments.length} segments for a hook and ${script.scenes.length} scenes`);
@@ -98,16 +111,17 @@ export function buildRenderPlan(input: { script: Script; category: string; timin
     const words = timings.wordBoundaries.filter((word) => word.offsetMs >= startMs && (last || word.offsetMs < endMs));
     return captionLines(words, scene.endFrame);
   });
+  const unfit = script.scenes.flatMap((scene, index) =>
+    IMPLEMENTED.has(scene.component) && contents[index + 1]!.component === 'Headline' ? [{ scene: index + 1, component: scene.component }] : [],
+  );
   return {
-    width: 1080,
-    height: 1920,
-    fps: FPS,
-    durationInFrames,
-    header: { category: input.category, title: script.title },
-    scenes,
-    captions,
+    plan: { width: 1080, height: 1920, fps: FPS, durationInFrames, header: { category: input.category, title: script.title }, scenes, captions },
+    unfit,
   };
 }
+
+/** Components the composition draws; any other falls back to the headline until ticket 12. */
+const IMPLEMENTED: ReadonlySet<string> = new Set(['BigNumberCounter', 'SplitVerdict']);
 
 function stageContent(scene: Script['scenes'][number]): StageContent {
   const { headline } = scene;

@@ -2,17 +2,18 @@ import { writeFileSync } from 'node:fs';
 import { firstRollbackSinceEntry, lastEntryNote } from '../db/state-log.ts';
 import { addUsage } from '../db/usage-counters.ts';
 import { transitionVideoState } from '../db/video-state-store.ts';
-import { getVideo, recordSentMessage, recordVideoError, rotateNonce, scriptOf, setColumns } from '../db/videos.ts';
+import { getVideo, recordSentMessage, rotateNonce, scriptOf, setColumns } from '../db/videos.ts';
 import { writeTransaction } from '../db/write-transaction.ts';
 import type { Db } from '../db/database.ts';
 import { durationWindow } from '../domain/duration-bucket.ts';
 import { fitNarration, isInsideWindow, type FitSettings } from '../domain/duration-fitting.ts';
 import { narrationOf } from '../domain/script.ts';
 import { durationAlertMessage } from '../gates/messages.ts';
-import { TtsError, type TtsRequest, type TtsResult, type WordBoundary } from '../ports/tts.ts';
+import { TtsError, type TtsRequest, type TtsResult } from '../ports/tts.ts';
+import type { NarrationTimings } from '../render/render-plan.ts';
 import { pendingPaths } from '../storage/paths.ts';
 import type { PipelineContext } from './context.ts';
-import { enterStage, parkStage, type Stage } from './stage.ts';
+import { enterStage, parkStage, rollBackStage, type Stage } from './stage.ts';
 
 const TTS_STAGE: Stage = { from: 'SCRIPT_APPROVED', running: 'TTS_RUNNING', done: 'TTS_DONE', failed: 'FAILED_TTS', counter: 'tts_attempts' };
 
@@ -41,13 +42,6 @@ const AZURE_ALERT_SHARE = 0.8;
  */
 export const HELD_FOR_DURATION = `(state = 'TTS_DONE' AND callback_nonce IS NOT NULL)`;
 
-/** What the renderer receives: the narration's length, each segment's span, and every word. */
-export interface NarrationTimings {
-  durationMs: number;
-  /** The hook (0), then each scene; a segment lasts until the next one starts. */
-  segments: { startMs: number; endMs: number }[];
-  wordBoundaries: WordBoundary[];
-}
 
 /** The narration kept: the last synthesis, its settings, and the characters every call billed. */
 interface Narration {
@@ -154,17 +148,10 @@ function retryNextRun(ctx: PipelineContext, videoId: string, error: TtsError): b
   const firstFailure = firstRollbackSinceEntry(db, videoId, { from: 'TTS_RUNNING', to: 'SCRIPT_APPROVED', notePrefix: RETRY_NOTE });
   const elapsedMs = firstFailure === null ? 0 : ports.clock.now().getTime() - new Date(firstFailure).getTime();
   if (elapsedMs >= RETRY_WINDOW_MS) return false;
-  const reason = ctx.log.redact(error.message).slice(0, 300);
-  const rolledBack = writeTransaction(db, () => {
-    const note = `${RETRY_NOTE}: ${reason}`;
-    if (!transitionVideoState(db, ports.clock, { videoId, from: 'TTS_RUNNING', to: 'SCRIPT_APPROVED', note })) return false;
-    recordVideoError(db, ctx.log, videoId, error);
-    return true;
-  });
-  if (!rolledBack) return false;
+  const reason = rollBackStage(ctx, videoId, TTS_STAGE, RETRY_NOTE, error);
+  if (reason === null) return false;
   ctx.log.warn(`TTS for ${videoId} failed transiently; the next run retries: ${reason}`);
   const hoursLeft = ((RETRY_WINDOW_MS - elapsedMs) / 3_600_000).toFixed(1);
-  ctx.report.video(videoId, 'SCRIPT_APPROVED');
   ctx.report.note(`Azure lỗi tạm thời (${reason}); lượt sau thử lại, còn tối đa ${hoursLeft} giờ trước khi vào FAILED_TTS`);
   return true;
 }

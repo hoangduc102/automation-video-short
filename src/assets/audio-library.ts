@@ -48,7 +48,7 @@ export function loadAudioLibrary(assetsDir: string): AudioLibrary {
     if (listed.has(file)) issues.push(`assets/${LICENSES_FILE}: ${file} is listed twice`);
     listed.add(file);
     for (const column of ['title', 'author', 'source_url', 'license', 'evidence'] as const) {
-      if (row[column] === '') issues.push(`assets/${LICENSES_FILE}: ${file} has no ${column === 'license' ? 'license' : column}`);
+      if (row[column] === '') issues.push(`assets/${LICENSES_FILE}: ${file} has no ${column}`);
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.downloaded_on)) issues.push(`assets/${LICENSES_FILE}: ${file} needs downloaded_on as YYYY-MM-DD`);
     if (row.ai_generated === 'yes') {

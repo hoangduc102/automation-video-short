@@ -64,6 +64,23 @@ describe('render plan: 3-zone Short with karaoke captions', () => {
     });
   });
 
+  it('says so in the run report when an implemented component’s data does not fit and the headline is shown', async () => {
+    const scenario = await createScenario();
+    scenario.seedFixture((script) => {
+      script.scenes[2]!.data = { left: { label: 'Price alone' }, right: { label: 'Vs the decoy' }, winner: 'middle' };
+      return script;
+    });
+    expect((await scenario.runOnce()).exitCode).toBe(ExitCode.OK);
+    const gate1 = scenario.telegram.messages.find((message) => message.replyMarkup?.kind === 'inline_keyboard');
+    await scenario.press(buttonsOf(gate1).named(/Duyệt/));
+
+    await scenario.runOnce();
+
+    expect(planOf(scenario).scenes[3]!.content).toEqual({ component: 'Headline', headline: 'The new reference point' });
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/Cảnh 3: dữ liệu SplitVerdict không hợp lệ, hiện headline/);
+    expect(videoRow(scenario).state).toBe('VIDEO_REVIEW');
+  });
+
   it('splits each scene’s words into caption lines of 3–4 words that never span two scenes', async () => {
     const scenario = await createScenario();
     await approveFixture(scenario);
@@ -211,7 +228,7 @@ describe('encode size ceiling and Telegram proxy (plan §8)', () => {
     expect(scenario.encoder.proxies).toEqual([]);
   });
 
-  it('stops after two re-encodes, says so, and still reaches Gate 2 with a proxy', async () => {
+  it('fails the render attempt when the file is still above 45 MB after two re-encodes', async () => {
     const scenario = await createScenario();
     await approveFixture(scenario);
     scenario.encoder.nextEncodesWrite(60 * MB, 50 * MB, 47 * MB);
@@ -219,9 +236,25 @@ describe('encode size ceiling and Telegram proxy (plan §8)', () => {
     await scenario.runOnce();
 
     expect(scenario.encoder.encodes).toHaveLength(3);
-    expect(videoRow(scenario)).toMatchObject({ state: 'VIDEO_REVIEW', file_bytes: 47 * MB });
-    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/47\.0 MB.*45 MB/);
-    expect(scenario.encoder.proxies).toHaveLength(1);
+    expect(videoRow(scenario)).toMatchObject({ state: 'TTS_DONE', render_attempts: 1 });
+    expect(scenario.telegram.messages.at(-1)!.text).toMatch(/Render lỗi .*47\.0 MB.*45 MB/);
+    expect(scenario.telegram.videos).toEqual([]);
+  });
+
+  it('resends the original when TELEGRAM_MAX_MB was lowered after the render, never a missing proxy', async () => {
+    const scenario = await createScenario();
+    await approveFixture(scenario);
+    scenario.encoder.nextEncodesWrite(30 * MB);
+    scenario.telegram.failSendsMatching(/Cổng 2/);
+    await scenario.runOnce();
+
+    scenario.env.TELEGRAM_MAX_MB = '20';
+    scenario.telegram.failSendsMatching(null);
+    await scenario.runOnce();
+
+    const pending = join(scenario.dataDir, 'pending', videoRow(scenario).id as string);
+    expect(scenario.telegram.videos).toHaveLength(1);
+    expect(scenario.telegram.videos[0]).toMatchObject({ filePath: join(pending, 'final.mp4') });
   });
 
   it('sends a 540p proxy to Gate 2 when the original exceeds TELEGRAM_MAX_MB, also on a resend', async () => {

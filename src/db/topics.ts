@@ -16,6 +16,13 @@ export type SourceKind = 'wikipedia' | 'excerpt';
 export const READY_SOURCES_SQL = `EXISTS (SELECT 1 FROM topic_sources ts WHERE ts.topic_id = t.id)
   AND NOT EXISTS (SELECT 1 FROM topic_sources ts WHERE ts.topic_id = t.id AND ts.snapshot_id IS NULL)`;
 
+/** The Topic Category of a Topic (plan §6.1). */
+export function topicCategory(db: Db, topicId: number): string {
+  const category = db.prepare(`SELECT category FROM topics WHERE id = ?`).pluck().get(topicId) as string | undefined;
+  if (category === undefined) throw new Error(`Topic ${topicId} not found`);
+  return category;
+}
+
 /**
  * Binds a new video's Source Pack: the current snapshot of each source the Topic declares now
  * (ADR-0002). Snapshots of a URL removed from YAML are kept for audit but never bound again.

@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundle } from '@remotion/bundler';
 import { makeCancelSignal, openBrowser, renderMedia, selectComposition, type ChromiumOptions } from '@remotion/renderer';
+
 import type { Clock } from '../ports/clock.ts';
 import type { RenderRequest, RenderResult, Renderer } from '../ports/media.ts';
 import { CHROME_HEADLESS_SHELL_FILE } from './system.ts';
@@ -58,57 +59,63 @@ export class RemotionRenderer implements Renderer {
     this.#options = options;
   }
 
+  /**
+   * The timeout covers the whole render, from bundling and opening the browser to the last
+   * frame. When it elapses the render is cancelled and the browser is closed, also when it
+   * finishes opening only later.
+   */
   async render(request: RenderRequest): Promise<RenderResult> {
     const started = this.#options.clock.now().getTime();
-    const serveUrl = await this.#bundle();
+    type HeadlessBrowser = Awaited<ReturnType<typeof openBrowser>>;
     const chromiumOptions: ChromiumOptions = {
       flags: { ...chromiumFlagsRecord(this.#options.chromiumFlags), 'host-resolver-rules': OFFLINE_HOST_RULES },
     };
     const chromeMode = chromeModeFor(this.#options.browserExecutable);
-    const browser = await openBrowser('chrome', {
-      browserExecutable: this.#options.browserExecutable,
-      chromiumOptions,
-      chromeMode,
-      logLevel: 'warn',
-    });
     const { cancelSignal, cancel } = makeCancelSignal();
-    let timer: NodeJS.Timeout | undefined;
-    const timedOut = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        cancel();
-        reject(new RenderTimeoutError(request.timeoutMs));
-      }, request.timeoutMs);
-    });
-    try {
-      const inputProps: ShortProps = { plan: request.plan };
+    let cancelled = false;
+    let browser: Promise<HeadlessBrowser> | undefined;
+    const work = (async () => {
+      const serveUrl = await this.#bundle();
+      if (cancelled) return;
+      browser = openBrowser('chrome', { browserExecutable: this.#options.browserExecutable, chromiumOptions, chromeMode, logLevel: 'warn' });
       const common = {
         serveUrl,
-        inputProps,
-        puppeteerInstance: browser,
+        inputProps: { plan: request.plan } satisfies ShortProps,
+        puppeteerInstance: await browser,
         browserExecutable: this.#options.browserExecutable,
         chromeMode,
         chromiumOptions,
         logLevel: 'warn' as const,
       };
-      const render = (async () => {
-        const composition = await selectComposition({ ...common, id: SHORT_COMPOSITION_ID });
-        await renderMedia({
-          ...common,
-          composition,
-          codec: 'h264',
-          outputLocation: request.outputPath,
-          muted: true,
-          concurrency: 1,
-          cancelSignal,
-          licenseKey: REMOTION_LICENSE,
-        });
-      })();
-      // A cancelled render rejects on its own; this keeps that rejection from going unhandled.
-      render.catch(() => undefined);
-      await Promise.race([render, timedOut]);
+      const composition = await selectComposition({ ...common, id: SHORT_COMPOSITION_ID });
+      await renderMedia({
+        ...common,
+        composition,
+        codec: 'h264',
+        outputLocation: request.outputPath,
+        muted: true,
+        concurrency: 1,
+        cancelSignal,
+        licenseKey: REMOTION_LICENSE,
+      });
+    })();
+    // After a timeout the cancelled work rejects on its own; that rejection is expected.
+    work.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        cancelled = true;
+        cancel();
+        reject(new RenderTimeoutError(request.timeoutMs));
+      }, request.timeoutMs);
+    });
+    try {
+      await Promise.race([work, timedOut]);
     } finally {
       clearTimeout(timer);
-      await browser.close({ silent: true }).catch(() => undefined);
+      // Closes the browser whenever it opens; after a timeout without waiting for that.
+      const closed = browser?.then((opened) => opened.close({ silent: true })).catch(() => undefined);
+      if (!cancelled) await closed;
     }
     return { outputPath: request.outputPath, renderSeconds: (this.#options.clock.now().getTime() - started) / 1000 };
   }

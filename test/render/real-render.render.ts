@@ -87,7 +87,7 @@ describe('real render, mix and encode of the fixture video', () => {
     generate(paths.music, 'anoisesrc=color=brown:amplitude=0.6:duration=8');
     generate(paths.whoosh, 'anoisesrc=color=pink:amplitude=0.8:duration=0.4,afade=t=in:d=0.1,afade=t=out:st=0.2:d=0.2');
     const starts = tts.segmentStartsMs;
-    plan = buildRenderPlan({
+    ({ plan } = buildRenderPlan({
       script,
       category: 'pricing',
       timings: {
@@ -95,7 +95,7 @@ describe('real render, mix and encode of the fixture video', () => {
         segments: starts.map((startMs, i) => ({ startMs, endMs: starts[i + 1] ?? tts.durationMs })),
         wordBoundaries: tts.wordBoundaries,
       },
-    });
+    }));
     await renderer.render({ videoId: '0123456789ab', plan, outputPath: paths.render, timeoutMs: 8 * 60 * 1000 });
     await encoder.mixAudio({
       narrationPath: paths.narration,
@@ -128,10 +128,11 @@ describe('real render, mix and encode of the fixture video', () => {
   it('normalizes the mix to -14 LUFS ±1 LU with the true peak at or below -1.5 dBTP', () => {
     const mix = loudnessOf(paths.mix);
     expect(Math.abs(mix.integrated + 14)).toBeLessThanOrEqual(1);
-    expect(mix.truePeak).toBeLessThanOrEqual(-1.4);
-    // AAC encoding moves the level slightly; the delivered file still meets the target.
+    expect(mix.truePeak).toBeLessThanOrEqual(-1.9);
+    // The delivered file, after AAC, still meets the targets (plan §8 acceptance: ±1 LU).
     const delivered = loudnessOf(paths.final);
     expect(Math.abs(delivered.integrated + 14)).toBeLessThanOrEqual(1);
+    expect(delivered.truePeak).toBeLessThanOrEqual(-1.5);
   });
 
   it('draws nothing but the background in the bottom 20% and the right 12% of any frame', () => {
