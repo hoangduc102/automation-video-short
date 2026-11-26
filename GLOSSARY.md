@@ -99,7 +99,7 @@ The fraction of core script fields (`title`, `hook`, `closing_question`, plus ea
 _Avoid_: Revision count, diff score
 
 **Elastic Duration Fitting**:
-Post-TTS timing adjustment that absorbs minor duration variance by tuning inter-scene pauses first and speech rate second within configured bounds, avoiding script regeneration after Gate 1 approval.
+Post-TTS timing adjustment that absorbs minor duration variance by tuning inter-scene pauses first (`150–400 ms`) and speech rate second (within `TTS_RATE ± 4` points), avoiding script regeneration after Gate 1 approval. A narration still outside its Duration Bucket's window afterwards is held at `TTS_DONE` and returned to Gate 1 by the operator, never moved to another bucket.
 _Avoid_: Audio stretching, script trimming
 
 **Orphaned Run**:
@@ -173,7 +173,7 @@ The channel's first 7–10 days of public publishing, starting with Experiment V
 _Avoid_: Burn-in, VPS warmup, soft launch
 
 **Duration Bucket**:
-One of the discrete target length tiers (`25s`, `35s`, or `50s` in `DURATION_BUCKETS`) assigned to a video at creation time (`target_seconds`), from which scene count, word-count bounds, and non-overlapping post-TTS duration windows are derived by formula.
+One of the discrete target length tiers (`25s`, `35s`, or `50s` in `DURATION_BUCKETS`) assigned to a video at creation time (`target_seconds`), from which scene count and word-count bounds are derived by formula, and which fixes a non-overlapping post-TTS duration window (`22–28s`, `31–39s`, `45–55s`).
 _Avoid_: Length range, video duration
 
 **Permuted Block**:

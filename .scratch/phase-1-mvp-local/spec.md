@@ -184,7 +184,7 @@ The operator curates a Topic bank in YAML with Source Excerpts, approves or edit
 All external systems sit behind ports injected into the application core. Production adapters and test fakes implement the same interface:
 
 - `LlmClient`: `generateJSON(schema, prompt, purpose)` returns parsed output plus provider, model, Model Family, and token usage; `healthCheck()`.
-- `TtsProvider`: synthesizes SSML with a rate and returns audio plus Word Boundary events.
+- `TtsProvider`: synthesizes the narration segments (hook, then each scene) with a pause and a rate (the adapter builds the SSML) and returns audio, Word Boundary events and each segment's start.
 - `Renderer`: takes the script, timings, and audio and returns a rendered file. `Encoder` and `MediaProbe` wrap FFmpeg and FFprobe for mixing, loudness, encoding, proxy generation, and probing duration and size.
 - `YouTubeClient`: resolves the token's channel, creates a resumable session, uploads byte ranges, queries session status, lists uploads-playlist items, and reads video status and snippet.
 - `TelegramClient`: send message, send video, edit reply markup, answer callback query, and the long-polling update stream.
@@ -237,7 +237,7 @@ The core never imports a vendor SDK directly.
 **Audio, render, encode**
 
 - `TtsProvider` has a single Azure implementation using the locked Channel Voice (ADR-0017). Word Boundary offsets are converted from 100 ns ticks to milliseconds. Character usage goes to `usage_counters`.
-- Elastic Duration Fitting bounds and duration windows are computed from the Duration Bucket formula (ADR-0011).
+- Elastic Duration Fitting bounds follow the ADR-0001 addendum; duration windows are fixed per Duration Bucket (ADR-0011 §1 addendum).
 - Remotion is bundled once and reused. Concurrency is 1, with a per-video timeout. Free RAM and free disk are checked before each render.
 - Encoding parameters, the size ceiling, the re-encode rule, and the 540p proxy rule follow `plan-v3.md` §8. YouTube always receives the original file.
 
