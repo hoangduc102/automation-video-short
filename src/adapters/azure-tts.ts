@@ -8,6 +8,7 @@ import { TtsError, type TtsProvider, type TtsRequest, type TtsResult, type WordB
 const TICKS_PER_MS = 10_000;
 /** A synthesis that has not finished by then is abandoned, so a hung socket cannot hold the Run Lock. */
 const SYNTHESIS_TIMEOUT_MS = 120_000;
+const TOKEN_TIMEOUT_MS = 15_000;
 const MARK_PREFIX = 'segment-';
 
 export interface AzureTtsOptions {
@@ -22,6 +23,10 @@ export interface AzureTtsOptions {
  * narration: the voice, `<prosody rate>`, a `<bookmark>` at the start of each segment and a
  * `<break>` between segments. Returns 24 kHz 16-bit mono WAV, the spoken words' Word
  * Boundaries and each segment's start, all converted from ticks to milliseconds.
+ *
+ * The key is first exchanged for a token over REST: over the synthesis websocket a refused
+ * key looks exactly like a network failure (`ConnectionFailure`, close code 1006), while the
+ * token endpoint answers 401, so a wrong key is never retried for hours as an outage.
  */
 export class AzureTtsProvider implements TtsProvider {
   readonly #options: AzureTtsOptions;
@@ -31,7 +36,8 @@ export class AzureTtsProvider implements TtsProvider {
   }
 
   async synthesize(request: TtsRequest): Promise<TtsResult> {
-    const config = sdk.SpeechConfig.fromSubscription(this.#options.key, this.#options.region);
+    const token = await this.#issueToken();
+    const config = sdk.SpeechConfig.fromAuthorizationToken(token, this.#options.region);
     config.speechSynthesisOutputFormat = sdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm;
     // No audio config: the audio stays in memory instead of going to a speaker.
     const synthesizer = new sdk.SpeechSynthesizer(config, null);
@@ -65,6 +71,27 @@ export class AzureTtsProvider implements TtsProvider {
     } finally {
       synthesizer.close();
     }
+  }
+
+  /** A 10-minute authorization token for the key; classifies a refused key as `auth`. */
+  async #issueToken(): Promise<string> {
+    const url = `https://${encodeURIComponent(this.#options.region)}.api.cognitive.microsoft.com/sts/v1.0/issueToken`;
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Ocp-Apim-Subscription-Key': this.#options.key },
+        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+      });
+    } catch (error) {
+      // DNS, connection or timeout; a misspelt region also lands here (unknown host).
+      throw new TtsError('transient', `Azure token request failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (response.ok) return response.text();
+    const message = `Azure token request returned HTTP ${response.status}`;
+    if (response.status === 401 || response.status === 403) throw new TtsError('auth', `${message}; check AZURE_SPEECH_KEY and AZURE_SPEECH_REGION`);
+    if (response.status === 429 || response.status >= 500) throw new TtsError('transient', message);
+    throw new TtsError('other', message);
   }
 }
 
