@@ -37,3 +37,10 @@ Implementation notes:
 Not verified:
 
 - The opt-in contract test `test/contract/azure.test.ts` has not been run against real Azure: the agent has no key and must not read `.env`. The operator runs `CONTRACT_AZURE=1 npx vitest run test/contract/azure.test.ts` with `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` set in the shell.
+
+### 2026-11-26: contract test, first operator run
+
+- The operator ran `test/contract/azure.test.ts` against real Azure. Two of three tests passed: the WAV, millisecond word timings, segment starts with the pause, and faster-rate-is-shorter.
+- The wrong-key test failed: `kind` was `transient`, expected `auth`. Over the synthesis websocket, Azure closes the connection for a refused key with `ConnectionFailure` (close code 1006), indistinguishable from a network failure.
+- Fix (`095612e`): the adapter first exchanges the key for a token at the REST `issueToken` endpoint. That endpoint answers 401/403 for a refused key, which now maps to `auth`. A misspelt region still fails as a network error (`transient`).
+- Awaiting the operator's rerun.
