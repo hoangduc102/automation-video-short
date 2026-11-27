@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (Walking skeleton: fixture topic to PUBLISHED with fakes)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Covers:** Spec: `.scratch/phase-1-mvp-local/spec.md`, user stories 68, 69, 72, 73, 77-80.
 
@@ -15,7 +15,7 @@
 - [x] Audio mix: music at -24 dB with sidechain, SFX at transitions, loudnorm to -14 LUFS / -1.5 dBTP.
 - [x] Encode CRF 20, maxrate 4.5 Mbps, 30 FPS, yuv420p, AAC 128k, faststart; re-encode lower above 45 MB; 540p proxy when above `TELEGRAM_MAX_MB`.
 - [x] Concurrency 1, per-video timeout kills the browser; pre-render RAM and disk check skips the run with a notice; failures after retries → `FAILED_RENDER`.
-- [ ] Only licensed, human-created audio assets, recorded in the assets license file.
+- [x] Only licensed, human-created audio assets, recorded in the assets license file.
 
 ## Comments
 
@@ -106,3 +106,11 @@ Operator steps left:
 1. In YouTube Studio's Audio Library, read the License type of the four tracks. Replace "type to confirm in YouTube Studio" in `assets/LICENSES.md`, and save the screenshots named in the evidence column. A CC BY track needs credit in every video description that uses it.
 2. Listen to the smoke video.
 3. `run-once` uses the default thresholds. With this machine's current free RAM (2.3 GB), renders are skipped with a notice. Free memory, or set `MIN_FREE_RAM_MB` in `.env` (the agent does not edit `.env`). The disk check looks at the drive that holds `DATA_DIR`, not the temporary folder.
+
+### 2026-11-27: closed
+
+The operator confirmed in YouTube Studio that all four music tracks use the standard Audio Library license with no attribution required. `assets/LICENSES.md` now records this; the evidence column asks for a screenshot to keep with the license evidence. All checkboxes are done.
+
+Left for other tickets: as listed in the 2026-11-26 entry (12: component data rules and prompt, icons, palettes, backgrounds; 13: render timeout from the benchmark; 18: crash recovery and `render_attempts`).
+
+Operator steps left: keep the Studio screenshots; free RAM or set `MIN_FREE_RAM_MB` in `.env` before unattended runs on this machine.
