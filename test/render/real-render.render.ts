@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SilentTtsProvider } from '../../src/adapters/dev/silent-tts.ts';
+import { loadAudioLibrary } from '../../src/assets/audio-library.ts';
 import { FfmpegEncoder, FfprobeMediaProbe } from '../../src/adapters/ffmpeg.ts';
 import { RemotionRenderer, RenderTimeoutError } from '../../src/adapters/remotion-renderer.ts';
 import { NodeSystemProbe, systemClock } from '../../src/adapters/system.ts';
@@ -22,6 +23,15 @@ const ffprobe = process.env.FFPROBE_PATH || 'ffprobe';
 /** Test signals generated here; they are not bundled assets and never leave this directory. */
 function generate(path: string, source: string): void {
   execFileSync(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', source, '-ac', '1', '-ar', '24000', path]);
+}
+
+/** The music in the repository's assets/LICENSES.md, or none before the operator adds it. */
+function bundledMusic(): string[] {
+  try {
+    return loadAudioLibrary('assets').music.map((track) => track.file);
+  } catch {
+    return [];
+  }
 }
 
 function browser(): string {
@@ -176,6 +186,26 @@ describe('real render, mix and encode of the fixture video', () => {
     expect(streamsOf(paths.proxy)).toEqual(
       expect.arrayContaining([expect.objectContaining({ codec_type: 'video', codec_name: 'h264', width: 540, height: 960 })]),
     );
+  });
+
+  // Every bundled track under the speech-like narration with the transition SFX. AAC raised the
+  // true peak of heavily mastered tracks by 1.4–3 dB (measured), which generated test signals
+  // do not reproduce, so this uses the real assets when the operator has added them.
+  const musicTracks = bundledMusic();
+  it.skipIf(musicTracks.length === 0).each(musicTracks)('meets -14 LUFS and -1.5 dBTP after AAC with %s', async (file) => {
+    const mix = join(dir, 'bed-mix.wav');
+    const final = join(dir, 'bed-final.mp4');
+    await encoder.mixAudio({
+      narrationPath: paths.narration,
+      musicPath: join('assets', file),
+      sfx: tts.segmentStartsMs.slice(1).map((atMs) => ({ atMs, path: paths.whoosh })),
+      outputPath: mix,
+    });
+    await encoder.encode({ videoPath: paths.render, audioPath: mix, outputPath: final, maxrateKbps: 4500 });
+
+    const delivered = loudnessOf(final);
+    expect(Math.abs(delivered.integrated + 14)).toBeLessThanOrEqual(1);
+    expect(delivered.truePeak).toBeLessThanOrEqual(-1.5);
   });
 
   it('kills the browser when the per-video timeout elapses', async () => {

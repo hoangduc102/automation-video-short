@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import type { EncodeRequest, Encoder, MediaInfo, MediaProbe, MixRequest, ProxyRequest } from '../ports/media.ts';
 
@@ -8,12 +8,20 @@ const run = promisify(execFile);
 const TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_BUFFER = 16 * 1024 * 1024;
 
+/** Loudness targets of plan §8 for the delivered (AAC-encoded) file. */
+const TARGET_LUFS = -14;
+const TARGET_TRUE_PEAK = -1.5;
+const LRA = 11;
 /**
- * Loudness targets of plan §8: -14 LUFS integrated, -1.5 dBTP true peak on the delivered file.
- * AAC encoding raises true peaks by a few tenths of a dB (measured +0.2 dB), so the mix is
- * limited 0.5 dB lower and the encoded file still stays at or below -1.5 dBTP.
+ * AAC raises true peaks, by how much depends on the music: 0.1 dB on test tones, 1.4–3 dB on a
+ * heavily mastered track (measured). The mix starts this far under the target and is limited
+ * lower, by what the AAC check measured plus a margin, until the encoded mix meets it.
  */
-const LOUDNESS = 'I=-14:TP=-2.0:LRA=11';
+const FIRST_PEAK_HEADROOM_DB = 0.5;
+const PEAK_MARGIN_DB = 0.3;
+const MAX_MIX_PASSES = 4;
+/** The delivered audio codec; the peak check encodes with exactly these settings. */
+const AAC = ['-c:a', 'aac', '-b:a', '128k'];
 /** Background music level before ducking (plan §8). */
 const MUSIC_DB = -24;
 /** Transition SFX sit under the voice. */
@@ -35,7 +43,8 @@ interface LoudnormMeasurement {
 /**
  * FFmpeg behind the Encoder port (plan §8). `mixAudio` puts the music at -24 dB under the
  * narration with sidechain ducking, adds the SFX at their times and normalizes loudness in
- * two passes to -14 LUFS / -1.5 dBTP. `encode` muxes the silent render with the mix: libx264
+ * two passes to -14 LUFS, limited so that the mix encoded as AAC 128k stays at or below
+ * -1.5 dBTP. `encode` muxes the silent render with the mix: libx264
  * CRF 20 with a maxrate cap, 30 FPS, yuv420p, AAC 128k, faststart. `makeProxy` makes the
  * small Telegram preview.
  */
@@ -47,21 +56,36 @@ export class FfmpegEncoder implements Encoder {
   }
 
   async mixAudio(request: MixRequest): Promise<void> {
+    let limitDb = TARGET_TRUE_PEAK - FIRST_PEAK_HEADROOM_DB;
+    for (let pass = 1; ; pass++) {
+      await this.#normalizedMix(request, limitDb);
+      const deliveredPeak = await this.#aacTruePeak(request.outputPath);
+      if (deliveredPeak <= TARGET_TRUE_PEAK) return;
+      if (pass >= MAX_MIX_PASSES) {
+        throw new Error(`the mix encoded as AAC peaks at ${deliveredPeak} dBTP, above ${TARGET_TRUE_PEAK} dBTP, after ${pass} passes`);
+      }
+      limitDb -= deliveredPeak - TARGET_TRUE_PEAK + PEAK_MARGIN_DB;
+    }
+  }
+
+  /** Two-pass loudnorm of the mix to -14 LUFS with its true peak limited to `limitDb`. */
+  async #normalizedMix(request: MixRequest, limitDb: number): Promise<void> {
     const inputs = [
       '-i', request.narrationPath,
       '-stream_loop', '-1', '-i', request.musicPath,
       ...request.sfx.flatMap((cue) => ['-i', cue.path]),
     ];
     const graph = mixGraph(request.sfx);
+    const loudness = `I=${TARGET_LUFS}:TP=${limitDb.toFixed(2)}:LRA=${LRA}`;
     const { stderr } = await this.#run([
       '-hide_banner', '-nostats', '-loglevel', 'info',
       ...inputs,
-      '-filter_complex', `${graph};[mixed]loudnorm=${LOUDNESS}:print_format=json[out]`,
+      '-filter_complex', `${graph};[mixed]loudnorm=${loudness}:print_format=json[out]`,
       '-map', '[out]', '-f', 'null', '-',
     ]);
     const measured = parseLoudnorm(stderr);
     const secondPass = [
-      `loudnorm=${LOUDNESS}`,
+      `loudnorm=${loudness}`,
       `measured_I=${measured.input_i}`,
       `measured_TP=${measured.input_tp}`,
       `measured_LRA=${measured.input_lra}`,
@@ -78,6 +102,21 @@ export class FfmpegEncoder implements Encoder {
     ]);
   }
 
+  /** The true peak of `mixPath` once encoded as the delivered AAC, in dBTP. */
+  async #aacTruePeak(mixPath: string): Promise<number> {
+    const check = `${mixPath}.peak-check.m4a`;
+    try {
+      await this.#run(['-y', '-hide_banner', '-loglevel', 'error', '-i', mixPath, ...AAC, check]);
+      const { stderr } = await this.#run(['-hide_banner', '-nostats', '-i', check, '-filter_complex', 'ebur128=peak=true', '-f', 'null', '-']);
+      const value = /Peak:\s+(-?[\d.]+|-inf)/.exec(stderr.slice(stderr.lastIndexOf('Summary:')))?.[1];
+      if (value === undefined) throw new Error('ffmpeg ebur128 printed no true peak');
+      // A silent mix has no peak at all.
+      return value === '-inf' ? -Infinity : Number(value);
+    } finally {
+      rmSync(check, { force: true });
+    }
+  }
+
   async encode(request: EncodeRequest): Promise<void> {
     const maxrate = `${request.maxrateKbps}k`;
     const bufsize = `${request.maxrateKbps * 2}k`;
@@ -90,7 +129,7 @@ export class FfmpegEncoder implements Encoder {
       '-vf', 'scale=out_range=tv,format=yuv420p', '-color_range', 'tv',
       '-c:v', 'libx264', '-crf', '20', '-maxrate', maxrate, '-bufsize', bufsize,
       '-pix_fmt', 'yuv420p', '-r', '30',
-      '-c:a', 'aac', '-b:a', '128k',
+      ...AAC,
       '-shortest', '-movflags', '+faststart',
       request.outputPath,
     ]);

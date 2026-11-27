@@ -16,6 +16,16 @@ prints `smoke: FAILED: <reason>` and exits 1.
 Since ticket 11 the smoke video is mixed with the bundled music and SFX, so `assets/audio/`
 needs at least one `music` and one `whoosh` file recorded in `assets/LICENSES.md` before the
 smoke test (or any `run-once`) can start; otherwise it stops with a configuration error.
+`assets/audio/` is not in git (the files are licensed for use, not redistribution), so copy
+it onto a fresh checkout before building the image.
+
+The pre-render check also applies: with less than `MIN_FREE_RAM_MB` (3000) free RAM or
+`MIN_FREE_DISK_GB` (5) free on the temporary folder's drive, the render is skipped and the
+smoke run fails. On a busy machine, lower them for the smoke run only:
+
+```powershell
+$env:MIN_FREE_RAM_MB = '1000'; $env:MIN_FREE_DISK_GB = '1'; npm run smoke
+```
 
 ```bash
 deploy/smoke-arm64.sh

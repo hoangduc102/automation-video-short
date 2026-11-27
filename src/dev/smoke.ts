@@ -12,13 +12,18 @@ import { runOnce, type CorePorts, type WorkPorts } from '../pipeline/run-once.ts
 import { pendingPaths } from '../storage/paths.ts';
 import { seedFixtureTopic } from './seed.ts';
 
-/** The binary and bundle settings the smoke run takes from the real environment (ADR-0008 §3). */
+/**
+ * The binary and bundle settings the smoke run takes from the real environment (ADR-0008 §3),
+ * plus the pre-render resource thresholds, so a smoke run on a busy machine can lower them.
+ */
 export const SMOKE_PASSTHROUGH_KEYS = [
   'CHROMIUM_EXECUTABLE_PATH',
   'CHROMIUM_FLAGS',
   'FFMPEG_PATH',
   'FFPROBE_PATH',
   'REMOTION_BUNDLE_DIR',
+  'MIN_FREE_RAM_MB',
+  'MIN_FREE_DISK_GB',
 ] as const;
 
 const SMOKE_OPERATOR = '100000001';

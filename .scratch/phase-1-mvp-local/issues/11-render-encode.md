@@ -32,7 +32,7 @@ Interpretations (no plan or ADR decision changed):
 - The size ceiling is 45 MB, counting 1 MB as 10^6 bytes (Telegram's 50 MB limit, read conservatively). Above it, the file is re-encoded at `maxrate × 45 MB / size × 0.9`, at most twice. A file still above 45 MB fails the attempt, because plan §8 says the delivered file is always under 45 MB.
 - The proxy is 540x960. It is made when `final.mp4` exceeds `TELEGRAM_MAX_MB`. Gate 2 sends it whenever it exists, also on a resend; YouTube always gets `final.mp4`.
 - The pre-render check compares free RAM with `MIN_FREE_RAM_MB` and free disk on `DATA_DIR` with `MIN_FREE_DISK_GB`. A shortfall skips the render, which does not count as an attempt, and the Telegram run report says why.
-- Loudness: two-pass loudnorm to -14 LUFS. The mix is limited to -2.0 dBTP because AAC raised true peaks by 0.2 dB (measured), so the delivered file meets -1.5 dBTP.
+- Loudness: two-pass loudnorm to -14 LUFS, with the true-peak limit adjusted until the AAC-encoded mix meets -1.5 dBTP (see the 2026-11-27 entry).
 
 Implementation notes:
 
@@ -76,3 +76,33 @@ Operator steps:
 1. Put licensed, human-created audio under `assets/audio/` (at least one `music` and one `whoosh` file) and record each in `assets/LICENSES.md` with its evidence. This closes the last checkbox.
 2. Run `npm run smoke`, then `deploy/smoke-arm64.sh` (P1 again with the real mix), and listen to one video for the ducking level.
 3. Optionally run `npm run test:render` (needs a full FFmpeg on PATH or `FFMPEG_PATH`).
+
+### 2026-11-27: audio assets added
+
+The operator downloaded the assets, and the agent checked the four Freesound pages and recorded every file in `assets/LICENSES.md`.
+
+- **Music:** four YouTube Studio Audio Library tracks, chosen by the operator: The Soundlings ("Badinerie", "Deepest Part", "Forever Leaving You") and half.cool ("Humoresque").
+  - The MP3 encoder tag is "Google".
+  - The license type (standard license or CC BY) can only be read in YouTube Studio, so it is recorded as "type to confirm in YouTube Studio".
+  - The Audio Library help page does not say how tracks are made ("không tìm thấy").
+- **Whoosh (CC0, recorded on stated microphones):** Kinoton "Whoosh #1", Sadiquecat "Stick - Whoosh 1", xkeril "Whoosh stereo light". NearTheAtmoshphere "Power Up" (CC0) is kept with role `pop`; it is not mixed yet.
+- **Removed:** "Swish Single 4" (393811). The author account is deleted and the page says nothing about how it was made.
+- **Not in git:** `assets/audio/` is git-ignored, because the files are licensed for use, not redistribution. Docker copies them from the working tree.
+
+Operator decision: all four music tracks are kept, although two are lively classical pieces and plan §8 names Dark Ambient. Plan drift, not edited.
+
+Fix found by the first smoke with real music: AAC raised true peaks on heavily mastered tracks by 1.4–3 dB, so the fixed -2.0 dBTP mix limit failed (+1.3 dBTP delivered). `FfmpegEncoder.mixAudio` now works in a loop, at most 4 passes:
+1. It encodes the mix as AAC 128k, with the same settings as `encode`.
+2. It measures the true peak.
+3. If the peak is above -1.5 dBTP, it lowers the loudnorm limit by the excess plus 0.3 dB and mixes again.
+
+New opt-in render test: each bundled track mixed under the speech-like narration with SFX must meet -14 LUFS ±1 and -1.5 dBTP after AAC. The old mixer failed it on "Deepest Part" (-1.4 dBTP); the new one passes 10/10.
+
+A music-only mix (silent narration, as in the smoke run) can come out up to about 1.6 LU under -14 on a heavily mastered track, because meeting the peak needs that much limiting. Real videos always carry narration.
+
+Smoke: `npm run smoke` passed. It needed `MIN_FREE_RAM_MB=1000 MIN_FREE_DISK_GB=1` because this machine had 2.3 GB of free RAM and drive C: had 2.0 GB free. The smoke run now takes these two thresholds from the environment. Result: 24.8 s, 1.3 MB, rendered in 54 s, -14.8 LUFS, -1.7 dBTP.
+
+Operator steps left:
+1. In YouTube Studio's Audio Library, read the License type of the four tracks. Replace "type to confirm in YouTube Studio" in `assets/LICENSES.md`, and save the screenshots named in the evidence column. A CC BY track needs credit in every video description that uses it.
+2. Listen to the smoke video.
+3. `run-once` uses the default thresholds. With this machine's current free RAM (2.3 GB), renders are skipped with a notice. Free memory, or set `MIN_FREE_RAM_MB` in `.env` (the agent does not edit `.env`). The disk check looks at the drive that holds `DATA_DIR`, not the temporary folder.
