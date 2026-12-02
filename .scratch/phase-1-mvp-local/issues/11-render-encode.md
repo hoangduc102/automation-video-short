@@ -114,3 +114,89 @@ The operator confirmed in YouTube Studio that all four music tracks use the stan
 Left for other tickets: as listed in the 2026-11-26 entry (12: component data rules and prompt, icons, palettes, backgrounds; 13: render timeout from the benchmark; 18: crash recovery and `render_attempts`).
 
 Operator steps left: keep the Studio screenshots; free RAM or set `MIN_FREE_RAM_MB` in `.env` before unattended runs on this machine.
+
+### 2026-12-02: acceptance
+
+Base `99e6786`. Commits in this ticket:
+
+- `861f592`: render, mix, encode
+- `57838e5`: review fixes
+- `bd4bdea`: AAC true-peak fix and audio assets
+- `e0b5e97`: first close
+- `9243850`, `67d3c32`: license evidence location
+- `a6c352c`: acceptance tests for emoji, the caption word and ducking
+
+Evidence per checkbox. Test names are quoted from the test files. `render-encode` is `test/render-encode.test.ts`, which goes through `runOnce()`; `real-render` is `test/render/real-render.render.ts` (`npm run test:render`, real Remotion and FFmpeg).
+
+1. **Offline render from bundled fonts (including emoji), icons, music and SFX.**
+   - real-render "draws color emoji from the bundled font and enlarges the active caption word to 115% in the accent color". It requires Twemoji's #55ACEE. With the bundled font import removed, it failed: the mean blue was 21 levels off, because Chrome fell back to the system emoji font.
+   - `bundle-remotion` produced 22 `.woff2` files inside the bundle (Inter subsets plus Twemoji, 476 KB). A grep found no `http(s)://` URL in `remotion/`, `src/render/` or the renderer.
+   - Every real-render test runs with `host-resolver-rules` resolving only localhost.
+   - Music and SFX come from `assets/` only: render-encode "mixes the narration with the licensed music and a whoosh at each scene start, then encodes that mix", and "refuses to run when %s, before doing any work" (6 cases).
+   - Icons: ticket 11 draws no icon set, only one inline SVG check mark. The icon set and Safe Icon Resolver belong to ticket 12.
+2. **3-zone grid; no text in the dead zones.**
+   - real-render "draws nothing but the background in the bottom 20% and the right 12% of any frame", and "draws text in the header, the Dynamic Stage and the caption zone".
+   - render-encode "lays out the hook and every scene back to back over the whole narration at 1080x1920, 30 FPS".
+3. **Karaoke captions.**
+   - render-encode "splits each scene’s words into caption lines of 3–4 words that never span two scenes", and "times each caption word from its Word Boundary, so the active word follows the voice".
+   - real-render "draws color emoji … 115% in the accent color" requires a width ratio of 1.1–1.2. With the scale set to 1 it failed (ratio 1).
+4. **Two components end to end.**
+   - render-encode "carries the data of the two implemented components and falls back to the headline for the others", and "says so in the run report when an implemented component’s data does not fit and the headline is shown".
+   - real-render "draws text in the header, the Dynamic Stage and the caption zone".
+5. **Audio mix.**
+   - real-render "ducks the music under the voice and keeps it about 24 dB below the voice". With the sidechain disabled it failed (-0.7 dB of ducking).
+   - real-render "normalizes the mix to -14 LUFS ±1 LU with the true peak at or below -1.5 dBTP", and "meets -14 LUFS and -1.5 dBTP after AAC with %s" (4 bundled tracks).
+   - render-encode "mixes the narration with the licensed music and a whoosh at each scene start, then encodes that mix".
+6. **Encode, size ceiling and proxy.**
+   - real-render "produces an H.264 + AAC 1080x1920 30 FPS yuv420p faststart file whose duration matches the narration", and "makes a 540x960 H.264 proxy".
+   - render-encode:
+     - "sends the original to Gate 2 and makes no proxy when it fits TELEGRAM_MAX_MB"
+     - "re-encodes at a lower maxrate when the file exceeds 45 MB and keeps the smaller file"
+     - "fails the render attempt when the file is still above 45 MB after two re-encodes"
+     - "resends the original when TELEGRAM_MAX_MB was lowered after the render, never a missing proxy"
+     - "sends a 540p proxy to Gate 2 when the original exceeds TELEGRAM_MAX_MB, also on a resend"
+   - `ffprobe` and the x264 settings in the smoke video gave `crf=20.0`, `vbv_maxrate=4500`, `vbv_bufsize=9000`, AAC LC 129.6 kb/s, and moov before mdat.
+7. **Concurrency, timeout, RAM/disk check, FAILED_RENDER.**
+   - `concurrency: 1` is passed to `renderMedia` in `src/adapters/remotion-renderer.ts`. The operator accepted this code-only evidence on 2026-12-02.
+   - real-render "kills the browser when the per-video timeout elapses". `tasklist` found 0 `chrome-headless-shell.exe` processes after the suite.
+   - render-encode "skips the render with a notice while free RAM is below MIN_FREE_RAM_MB, then renders once there is room", and "skips the render with a notice while free disk is below MIN_FREE_DISK_GB".
+   - render-encode "returns a failed render to TTS_DONE and the next run renders it again", "parks the video in FAILED_RENDER when the second attempt fails too", and "treats a failed audio mix as a failed render attempt".
+   - `test/walking-skeleton.test.ts` "parks the video in FAILED_RENDER when rendering fails on both attempts".
+8. **Licensed, human-created audio recorded in the license file.**
+   - `assets/LICENSES.md` has 8 rows. The 4 Audio Library tracks use the standard license with no attribution; the operator checked this in YouTube Studio and keeps screenshots in Drive. The operator also confirmed on 2026-12-02 that the tracks are human-created. The 4 Freesound recordings are CC0, recorded with stated microphones.
+   - `loadAudioLibrary('assets')` gave 4 music tracks and 3 whooshes.
+   - render-encode "refuses to run when %s, before doing any work".
+
+Results on 2026-12-02:
+
+- `npm run typecheck`: clean.
+- `npx vitest run`: 15 files passed, 4 skipped; 305 tests passed, 0 failed, 17 skipped.
+- `npm run test:render`: 12 passed, 0 failed.
+- `deploy/smoke-arm64.sh` (QEMU): `smoke: ok`, linux-arm64, Node 24.23.0.
+
+Safety:
+
+- No `.env`, `data/`, secret file or key-shaped string is in `99e6786..HEAD`.
+- No YouTube code was changed, and no YouTube upload was made (smoke uses the dry-run client).
+
+Drift from the docs, proposed and not edited:
+
+- **Plan §8:**
+  - It lists SFX "whoosh, pop, cash register" at transitions; only whoosh is mixed.
+  - It names the music "Dark Ambient"; the operator kept two lively classical tracks.
+  - "-1,5 dBTP" is met on the delivered AAC file by an adaptive limit. A music-only mix can land up to about 1.6 LU under -14.
+  - A file still above 45 MB after two re-encodes fails the attempt. The plan only says to re-encode.
+  - 1 MB is read as 10^6 bytes.
+- **Plan §9:**
+  - The header has no topic icon or brand name (the icon is ticket 12; no field carries a brand).
+  - The timeout is a fixed 20 min until ticket 13 measures render time.
+- **ADR-0001** says `render_attempts` max 2 but not how a failed attempt continues. The code returns `RENDERING → TTS_DONE` with note `render retry: …` and parks the video on the second failure. Proposed: an ADR-0001 addendum, as was done for TTS in ticket 10.
+- **GLOSSARY:** "Render Plan" was added in this ticket. Proposed terms: "Dynamic Stage" and "Dead Zone" (plan §9 vocabulary used across code and tests).
+
+Remaining (other tickets): 12 (component data rules and prompt, icons, palettes, backgrounds), 13 (render timeout from the benchmark), 18 (crash recovery against `render_attempts`).
+
+Operator steps:
+
+1. Before unattended runs, set `MIN_FREE_RAM_MB` in `.env` or free RAM.
+2. Check the dead zones on a real phone with the first real video (plan §9; a manual MVP Gate item).
+3. Listen to one real Gate 2 video for the ducking level.
