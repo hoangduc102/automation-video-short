@@ -64,11 +64,73 @@ function parseSummary(output: string): { integrated: number; truePeak: number } 
   return { integrated, truePeak };
 }
 
-/** RGB pixels of `crop` (w:h:x:y) in two frames per second of a video. */
+/**
+ * RGB pixels of `crop` (w:h:x:y) in two frames per second of a video. Converted to RGB first:
+ * on 4:2:0 frames FFmpeg rounds a crop to even sizes and offsets.
+ */
 function cropPixels(path: string, crop: string): Buffer {
-  return execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', path, '-vf', `fps=2,crop=${crop}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], {
+  return execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', path, '-vf', `fps=2,format=rgb24,crop=${crop}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], {
     maxBuffer: 1024 * 1024 * 1024,
   });
+}
+
+type Rgb = [number, number, number];
+interface Region {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** One frame of a video, cropped to `region`, as RGB pixels with the region's width. */
+function framePixels(path: string, frame: number, region: Region): { pixels: Buffer; width: number } {
+  // Converted to RGB first: on 4:2:0 frames FFmpeg rounds a crop to even sizes and offsets.
+  const crop = `format=rgb24,crop=${region.width}:${region.height}:${region.x}:${region.y}`;
+  const pixels = execFileSync(
+    ffmpeg,
+    ['-hide_banner', '-loglevel', 'error', '-i', path, '-vf', `select=eq(n\\,${frame}),${crop}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+    { maxBuffer: 64 * 1024 * 1024 },
+  );
+  return { pixels, width: region.width };
+}
+
+/** How many pixels match, and their mean color. */
+function meanColor({ pixels }: { pixels: Buffer }, matches: (rgb: Rgb) => boolean): { count: number; rgb: Rgb } {
+  let count = 0;
+  let [r, g, b] = [0, 0, 0];
+  for (let i = 0; i + 2 < pixels.length; i += 3) {
+    const rgb: Rgb = [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
+    if (!matches(rgb)) continue;
+    count++;
+    r += rgb[0];
+    g += rgb[1];
+    b += rgb[2];
+  }
+  const mean = (total: number) => (count === 0 ? 0 : total / count);
+  return { count, rgb: [mean(r), mean(g), mean(b)] };
+}
+
+/** The horizontal extent of the matching pixels, or null when none match. */
+function boundingBox({ pixels, width }: { pixels: Buffer; width: number }, matches: (rgb: Rgb) => boolean): { left: number; right: number } | null {
+  let left = Infinity;
+  let right = -Infinity;
+  for (let i = 0; i + 2 < pixels.length; i += 3) {
+    if (!matches([pixels[i]!, pixels[i + 1]!, pixels[i + 2]!])) continue;
+    const x = (i / 3) % width;
+    left = Math.min(left, x);
+    right = Math.max(right, x + 1);
+  }
+  return Number.isFinite(left) ? { left, right } : null;
+}
+
+/** RMS level in dB of an audio file after `filters`, as FFmpeg's astats reports it. */
+function rmsDb(path: string, filters: string): number {
+  const result = spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', path, '-af', `${filters},astats=measure_perchannel=none`, '-f', 'null', '-'], {
+    encoding: 'utf8',
+  });
+  const value = /RMS level dB:\s*(-?[\d.]+)/.exec(result.stderr.slice(result.stderr.lastIndexOf('Overall')))?.[1];
+  if (result.status !== 0 || value === undefined) throw new Error(`astats failed: ${result.stderr.slice(-500)}`);
+  return Number(value);
 }
 
 describe('real render, mix and encode of the fixture video', () => {
@@ -206,6 +268,72 @@ describe('real render, mix and encode of the fixture video', () => {
     const delivered = loudnessOf(final);
     expect(Math.abs(delivered.integrated + 14)).toBeLessThanOrEqual(1);
     expect(delivered.truePeak).toBeLessThanOrEqual(-1.5);
+  });
+
+  it('draws color emoji from the bundled font and enlarges the active caption word to 115% in the accent color', async () => {
+    // Blue squares: neither the white text, the dark background nor the yellow accent is blue,
+    // so blue pixels can only come from the Twemoji color font. The caption repeats one word,
+    // so the active copy can be compared with the same word inactive.
+    const output = join(dir, 'emoji-captions.mp4');
+    const word = (startFrame: number, endFrame: number) => ({ text: 'Word', startFrame, endFrame });
+    await renderer.render({
+      videoId: '0123456789ab',
+      plan: {
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        durationInFrames: 60,
+        header: { category: 'pricing', title: 'Emoji check' },
+        scenes: [{ startFrame: 0, endFrame: 60, content: { component: 'Hook', text: 'Blue 🟦 🟦 🟦' } }],
+        captions: [{ startFrame: 0, endFrame: 60, words: [word(0, 20), word(20, 40), word(40, 60)] }],
+      },
+      outputPath: output,
+      timeoutMs: 5 * 60 * 1000,
+    });
+
+    // Twemoji fills its blue square with #55ACEE. A system emoji font, which Chrome falls back to
+    // when the bundled font is missing, draws another blue (Segoe UI Emoji: about 64,125,210).
+    const stage = framePixels(output, 10, { x: 65, y: 346, width: 885, height: 902 });
+    const blue = meanColor(stage, ([r, g, b]) => b > 150 && b > r + 60 && b > g + 20);
+    expect(blue.count, 'blue emoji pixels').toBeGreaterThan(2000);
+    const twemojiBlue = [0x55, 0xac, 0xee];
+    blue.rgb.forEach((channel, i) => expect(Math.abs(channel - twemojiBlue[i]!), 'Twemoji #55ACEE').toBeLessThan(12));
+
+    // Frame 10: the first word is active (accent); frame 30: the second is, so the first is white.
+    const caption = { x: 65, y: 1248, width: 885, height: 288 };
+    const accent = ([r, g, b]: Rgb) => r > 200 && g > 160 && b < 90;
+    const white = ([r, g, b]: Rgb) => r > 200 && g > 200 && b > 200;
+    const active = boundingBox(framePixels(output, 10, caption), accent);
+    expect(active, 'accent-colored active word').not.toBeNull();
+    const sameSlot = { ...caption, x: caption.x + active!.left - 20, width: active!.right - active!.left + 40 };
+    const inactive = boundingBox(framePixels(output, 30, sameSlot), white);
+    expect(inactive, 'the same word, inactive, in white').not.toBeNull();
+    const ratio = (active!.right - active!.left) / (inactive!.right - inactive!.left);
+    expect(ratio).toBeGreaterThan(1.1);
+    expect(ratio).toBeLessThan(1.2);
+  });
+
+  it('ducks the music under the voice and keeps it about 24 dB below the voice', async () => {
+    // A 1 kHz "voice" that pauses from 3 s to 6 s, over music with nothing above 200 Hz, so
+    // filters can measure each one inside the mix.
+    const voice = join(dir, 'duck-voice.wav');
+    const music = join(dir, 'assets', 'duck-music.wav');
+    const mix = join(dir, 'duck-mix.wav');
+    generate(voice, "sine=frequency=1000:duration=9,volume='if(between(t,3,6),0,0.5)':eval=frame");
+    generate(music, 'anoisesrc=color=brown:amplitude=0.8:duration=12,lowpass=f=200,lowpass=f=200');
+    await encoder.mixAudio({ narrationPath: voice, musicPath: music, sfx: [], outputPath: mix });
+
+    const musicBand = 'lowpass=f=150,lowpass=f=150';
+    const voiceBand = 'highpass=f=600,highpass=f=600';
+    const musicUnderVoice = rmsDb(mix, `atrim=start=1:end=2.5,${musicBand}`);
+    const musicInPause = rmsDb(mix, `atrim=start=4.5:end=5.5,${musicBand}`);
+    const voiceInMix = rmsDb(mix, `atrim=start=1:end=2.5,${voiceBand}`);
+    const sourceGap = rmsDb(voice, 'atrim=start=1:end=2.5') - rmsDb(music, musicBand);
+
+    expect(musicInPause - musicUnderVoice, 'ducking under the voice, dB').toBeGreaterThan(4);
+    // Undocked music sits 24 dB below the voice, beyond the level difference of the two sources.
+    expect(voiceInMix - musicInPause - sourceGap).toBeGreaterThan(21);
+    expect(voiceInMix - musicInPause - sourceGap).toBeLessThan(27);
   });
 
   it('kills the browser when the per-video timeout elapses', async () => {
